@@ -1,0 +1,57 @@
+# ============================================================================================
+# .gitignore - data and secrets stay OUT of git. Only code and documentation go in.
+# ============================================================================================
+
+# ---- data files (tables, downloads, outputs)
+*.parquet
+*.xlsx
+*.xls
+*.csv
+*_output.txt
+
+# ---- csv files that are code inputs and DO go into git ("!" = exception). category_overrides.csv stays out (add "!" to change).
+# !category_overrides.csv
+!category_ids.csv
+!google-business-profile-categories.csv
+!category_mapping_4.csv
+!data/overture/overture_taxonomy/*.csv
+
+# ---- data folders, caches and backups
+overture_tiles/
+overture_state_output/
+overture_cache/
+page_cache/
+backups/
+_archive/
+
+# ---- secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ---- generated folders (re-created automatically)
+.venv/
+node_modules/
+.next/
+__pycache__/
+
+# ---- backups, state files, logs, progress files
+*.bak
+*.state
+*.done.json
+*.log
+*progress*
+
+# ---- web viewer (Next.js): local secrets and build files
+.env.local
+!.env.local.example
+next-env.d.ts
+*.tsbuildinfo
+
+# engine: local selection / run state (not code)
+engine/state/
+
+# engine / loader reports: outputs with scraped business data (emails, names) - not code
+data/reports/

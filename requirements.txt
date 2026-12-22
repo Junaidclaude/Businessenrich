@@ -1,0 +1,11 @@
+# Python packages imported by the scripts in this folder (versions = the ones installed and used here, Python 3.15).
+duckdb==2.0.1          # analyze_places, inspect_places, kitchen_candidates, build_categories, overture_collector
+openpyxl==3.1.5        # build_categories, kitchen_candidates, maps_scraper_full (Excel files)
+pyarrow==26.0.1        # overture_collector (writes parquet)
+overturemaps==2.1.2    # overture_collector runs it as "python -m overturemaps" (not imported)
+pandas==3.1.2          # maps_scraper_full
+requests==2.34.2       # maps_scraper_full
+selenium==4.55.0       # maps_scraper_full
+urllib3==2.8.1         # maps_scraper_full
+# Not listed: django (only in "models 1.py" / "models 2.py", which are a blueprint; not installed here, version unknown).
+# pilot_enrich.py uses only the Python standard library.
