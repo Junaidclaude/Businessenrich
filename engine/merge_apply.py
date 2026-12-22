@@ -119,16 +119,25 @@ def move_rows(db, table, keys, from_id, to_id, ids=None):
     return mv
 
 
-def do_merge(db, p, g, o, upd=None, fs=None, conf=None, note_extra=""):
+def do_merge(db, p, g, o, upd=None, fs=None, conf=None, note_extra="", merge_id=None):
     """ONE merge (Google row g survives, Overture row o merged away). p needs method, score, distance_m, reason.
-    Returns (merge_id, moved, conflicts). The caller makes the CSV backup first."""
+    merge_id: an existing REVIEW row that an admin accepted (it becomes 'accepted'); else a new 'auto' row.
+    Returns (merge_id, moved, conflicts). The caller makes the backup first."""
     if upd is None:
         upd, fs, conf = plan(g, o)
-    m = db.call("POST", "/business_merges", "insert business_merges", body={
-        "survivor_id": g["id"], "merged_id": o["id"], "method": p["method"], "score": p["score"],
-        "distance_m": p["distance_m"] if p["distance_m"] != "" else None, "status": "auto",
-        "survivor_before": g, "merged_before": o, "decided_at": now(),
-        "note": f"auto merge (strict rules v2){note_extra}: {p['reason']}"}, prefer="return=representation").json()[0]
+    if merge_id:
+        m = OA.patch(db, "business_merges", {"id": f"eq.{merge_id}", "status": "eq.review", "decision": "eq.accept"}, {
+            "status": "accepted", "survivor_before": g, "merged_before": o,
+            "note": f"{p['reason']} | accepted by an admin, merged by the engine"}, "accept review row")
+        if not m:
+            raise OA.JobError(f"merge #{merge_id} is no longer an accepted review item")
+        m = m[0]
+    else:
+        m = db.call("POST", "/business_merges", "insert business_merges", body={
+            "survivor_id": g["id"], "merged_id": o["id"], "method": p["method"], "score": p["score"],
+            "distance_m": p["distance_m"] if p["distance_m"] != "" else None, "status": "auto",
+            "survivor_before": g, "merged_before": o, "decided_at": now(),
+            "note": f"auto merge (strict rules v2){note_extra}: {p['reason']}"}, prefer="return=representation").json()[0]
     OA.patch(db, "businesses", {"id": f"eq.{o['id']}"}, {"merged_into_id": g["id"]}, "mark Overture row merged")
     OA.patch(db, "businesses", {"id": f"eq.{g['id']}"}, upd, "update Google row")
     rows = [{"business_id": g["id"], "field": x["field"], "value": x["value"], "source": x.get("source", "overture"),
@@ -146,6 +155,44 @@ def do_merge(db, p, g, o, upd=None, fs=None, conf=None, note_extra=""):
     cf = [dict(c, merge_id=m["id"], google_id=g["id"], overture_business_id=o["id"], google_name=g["name"],
                overture_name=o["name"]) for c in conf]
     return m["id"], moved, cf
+
+
+# ---------------------------------------------------------------------------------------------- review
+def accept_reviews(db, log=C.say):
+    """Merge the REVIEW items an admin ACCEPTED in the web app (business_merges.decision = 'accept').
+    Same merge as an auto merge (do_merge), on the existing row. A JSON backup of both rows (+ the rows that move)
+    is written BEFORE any change. A pair that can no longer be merged gets a note and goes back to the queue."""
+    todo = OA.get_all(db, "/business_merges", {"select": "*", "status": "eq.review", "decision": "eq.accept",
+                                               "order": "id"}, "accepted review items")
+    done = 0
+    for m in todo:
+        g, o = row(db, m["survivor_id"]), row(db, m["merged_id"])
+        why = ("the Google row is merged already" if g["merged_into_id"] else
+               "the Overture row is merged already" if o["merged_into_id"] else
+               "the Google row is not a Google-only row any more" if g["source"] != "google" else
+               "the other row is not an Overture-only row" if o["source"] != "overture" else "")
+        if why:
+            OA.patch(db, "business_merges", {"id": f"eq.{m['id']}"},
+                     {"decision": "", "decision_note": f"engine could not merge: {why}"}, "review back to queue")
+            log(f"   review #{m['id']}: NOT merged ({why}); back in the queue with a note")
+            continue
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        extra = {t: OA.get_all(db, f"/{t}", {"select": "*", "business_id": f"eq.{o['id']}", "order": "id"}, f"backup {t}")
+                 for t in MOVE}
+        bpath = os.path.join(BACKUP_DIR, f"review_accept_{m['id']}_{dt.datetime.now():%Y%m%d_%H%M%S}.json")
+        with open(bpath, "x", encoding="utf-8") as fh:
+            json.dump({"merge": m, "survivor": g, "merged": o, "merged_rows": extra}, fh, default=str, ensure_ascii=False)
+        p = {"method": m["method"], "score": m["score"], "distance_m": m["distance_m"],
+             "reason": (m.get("note") or "").replace("review (google_area run): ", "")}
+        mid, moved, conf = do_merge(db, p, g, o, merge_id=m["id"])
+        recount_matched(db, [g["location_id"]])
+        for kid in {k["keyword_id"] for k in OA.get_all(db, "/business_keywords", {
+                "select": "keyword_id", "business_id": f"eq.{g['id']}", "order": "id"}, "keywords of survivor")}:
+            db.rpc("engine_refresh_keyword_stats", "keyword stats", {"p_keyword_id": kid})
+        done += 1
+        log(f"   review #{mid}: merged G#{g['id']} '{g['name']}' + O#{o['id']} ({len(conf)} conflict(s), "
+            f"backup {os.path.relpath(bpath, C.ROOT)})")
+    return done
 
 
 # ---------------------------------------------------------------------------------------------- merge

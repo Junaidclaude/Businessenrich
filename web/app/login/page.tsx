@@ -1,9 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { readPublicEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/client";
+import AuthCard, { buttonCls, inputCls } from "@/components/auth/AuthCard";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -11,6 +13,7 @@ export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function onSubmit(e: React.FormEvent) {
@@ -18,40 +21,50 @@ export default function LoginPage() {
     if (!env) return;
     setBusy(true);
     setError(null);
+    setInfo(null);
     const { error } = await createClient(env).auth.signInWithPassword({ email: email.trim(), password });
     setBusy(false);
     if (error) {
-      setError(error.message);
+      setError(error.message === "Email not confirmed"
+        ? "Your email is not confirmed yet: open the link in the email we sent you, then log in."
+        : error.message);
       return;
     }
-    router.replace("/");
+    router.replace("/home");
     router.refresh();
   }
 
+  async function forgot() {
+    if (!env) return;
+    if (!email.trim()) { setError("Type your email first, then click “Forgot password?”."); return; }
+    setBusy(true);
+    setError(null);
+    const { error } = await createClient(env).auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: `${window.location.origin}/auth/callback?next=/account`,
+    });
+    setBusy(false);
+    if (error) setError(error.message);
+    else setInfo("If this email has an account, a link to set a new password is on its way.");
+  }
+
   return (
-    <main className="flex min-h-full items-center justify-center p-6">
-      <form onSubmit={onSubmit} className="w-full max-w-sm space-y-4 rounded-xl bg-white p-6 shadow">
-        <h1 className="text-xl font-semibold">Business viewer</h1>
-        <p className="text-sm text-slate-500">Log in with the email and password of a Supabase Auth user.</p>
-        {problem && <p className="rounded bg-red-50 p-3 text-sm text-red-700">{problem}</p>}
-        <label className="block text-sm">
-          Email
-          <input type="email" required autoComplete="username" value={email}
-                 onChange={(e) => setEmail(e.target.value)}
-                 className="mt-1 w-full rounded border border-slate-300 px-3 py-2" />
+    <AuthCard title="Welcome back" subtitle="Log in to your account."
+              footer={<>New here? <Link href="/signup" className="font-medium text-indigo-600 hover:underline">Create an account</Link></>}>
+      <form onSubmit={onSubmit} className="space-y-4">
+        {problem && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{problem}</p>}
+        <label className="block text-sm font-medium text-slate-700">Email
+          <input type="email" required autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} />
         </label>
-        <label className="block text-sm">
-          Password
-          <input type="password" required autoComplete="current-password" value={password}
-                 onChange={(e) => setPassword(e.target.value)}
-                 className="mt-1 w-full rounded border border-slate-300 px-3 py-2" />
+        <label className="block text-sm font-medium text-slate-700">
+          <span className="flex justify-between">Password
+            <button type="button" onClick={forgot} className="text-xs font-normal text-indigo-600 hover:underline">Forgot password?</button>
+          </span>
+          <input type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls} />
         </label>
-        {error && <p className="rounded bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-        <button type="submit" disabled={busy || !env}
-                className="w-full rounded bg-slate-900 py-2 text-white disabled:opacity-50">
-          {busy ? "Logging in…" : "Log in"}
-        </button>
+        {error && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+        {info && <p className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{info}</p>}
+        <button type="submit" disabled={busy || !env} className={buttonCls}>{busy ? "Please wait…" : "Log in"}</button>
       </form>
-    </main>
+    </AuthCard>
   );
 }

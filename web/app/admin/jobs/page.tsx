@@ -14,7 +14,7 @@ type Job = {
   claimed_by: string; created_at: string; started_at: string | null; finished_at: string | null;
 };
 type JL = {
-  location_id: number; overture_status: string; google_status: string; overture_rows: number; error: string;
+  location_id: number; overture_status: string; google_status: string; overture_rows: number; google_rows: number; error: string;
   locations: { country: string; state: string; city: string; postcode: string } | null;
 };
 
@@ -51,7 +51,7 @@ export default async function AdminJobs({ searchParams }: {
   let jlError = "";
   if (openId) {
     const r = await supabase.from("job_locations")
-      .select("location_id, overture_status, google_status, overture_rows, error, locations(country, state, city, postcode)")
+      .select("location_id, overture_status, google_status, overture_rows, google_rows, error, locations(country, state, city, postcode)")
       .eq("job_id", openId).order("location_id").limit(500);
     jl = (r.data ?? []) as unknown as JL[];
     jlError = r.error?.message ?? "";
@@ -119,7 +119,7 @@ export default async function AdminJobs({ searchParams }: {
             <Link href="/admin/jobs" className="ml-3 text-sm font-normal text-slate-500 underline">close</Link></h2>
           {jlError ? <p className="text-sm text-red-700">{jlError}</p> : (
             <table className="w-full text-sm">
-              <thead className="text-left text-slate-500"><tr><th>Location</th><th>Overture</th><th>Overture rows</th><th>Google</th><th>Error</th></tr></thead>
+              <thead className="text-left text-slate-500"><tr><th>Location</th><th>Overture</th><th>Overture rows</th><th>Google</th><th>Google rows</th><th>Error</th></tr></thead>
               <tbody>
                 {jl.map((r) => (
                   <tr key={r.location_id} className="border-t border-slate-100">
@@ -127,6 +127,7 @@ export default async function AdminJobs({ searchParams }: {
                     <td><Pill s={r.overture_status} /></td>
                     <td>{r.overture_rows.toLocaleString()}</td>
                     <td><Pill s={r.google_status} /></td>
+                    <td>{(r.google_rows ?? 0).toLocaleString()}</td>
                     <td className="text-xs text-red-700">{r.error}</td>
                   </tr>
                 ))}

@@ -1,30 +1,41 @@
 "use client";
 
 import Link from "next/link";
-import { useState, useTransition } from "react";
+import { useMemo, useState, useTransition } from "react";
 import { createJob, estimateJob } from "@/app/admin/actions";
 import type { Estimate, LocFilter, Selection } from "@/lib/admin";
+import KeywordPicker from "@/components/admin/KeywordPicker";
+import type { KwItem } from "@/lib/keywords";
 
+const box = "rounded border border-slate-300 bg-white px-2 py-1.5 text-sm";
+
+// one row of the view location_keyword_status (Overture per location, Google per location + keyword)
 export type LocRow = {
   location_id: number; country: string; state: string; city: string; postcode: string; coord_flag: string;
-  overture_status: string; overture_release: string | null; google_status: string;
-  overture_rows: number; google_rows: number; matched: number;
+  overture_status: string; overture_release: string | null; overture_rows: number;
+  keyword_id: number; keyword: string; google_status: string; google_done_at: string | null;
+  covered_by_city: string | null; covered_km: number | null; listings: number | null;
+  kw_google_rows: number; kw_overture_rows: number | null; kw_matched: number; kw_with_email: number; kw_people: number;
 };
 
 const badge: Record<string, string> = {
   done: "bg-green-100 text-green-800", "not done": "bg-slate-100 text-slate-600",
   queued: "bg-amber-100 text-amber-800", running: "bg-blue-100 text-blue-800",
+  covered: "bg-teal-50 text-teal-800 ring-1 ring-teal-200", failed: "bg-red-100 text-red-800",
 };
 
 function Status({ s, extra }: { s: string; extra?: string | null }) {
   return <span className={`rounded px-1.5 py-0.5 text-xs ${badge[s] ?? "bg-slate-100"}`}>{s}{extra ? ` ${extra}` : ""}</span>;
 }
 
-export default function LocationsClient({ rows, total, filter }: { rows: LocRow[]; total: number; filter: LocFilter }) {
+export default function LocationsClient({ rows, total, filter, keywordText, keywords }: {
+  rows: LocRow[]; total: number; filter: LocFilter; keywordText: string; keywords: KwItem[];
+}) {
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [allInFilter, setAllInFilter] = useState(false);
   const [type, setType] = useState<"overture" | "google" | "both">("overture");
-  const [keyword, setKeyword] = useState("");
+  const [keyword, setKeyword] = useState(keywordText);
+  const known = useMemo(() => new Set(keywords.map((k) => k.t)), [keywords]); // all keyword texts (lower case)
   const [est, setEst] = useState<Estimate | null>(null);
   const [msg, setMsg] = useState<{ kind: "error" | "ok"; text: string; jobId?: number } | null>(null);
   const [busy, start] = useTransition();
@@ -34,6 +45,7 @@ export default function LocationsClient({ rows, total, filter }: { rows: LocRow[
   const pageAll = rows.length > 0 && rows.every((r) => picked.has(r.location_id));
   const filterText = [filter.country || "all countries", filter.state, filter.q && `"${filter.q}"`,
     filter.ov && `Overture ${filter.ov}`, filter.gg && `Google ${filter.gg}`].filter(Boolean).join(" · ");
+
 
   function reset() { setEst(null); setMsg(null); }
   function toggle(id: number) {
@@ -48,14 +60,17 @@ export default function LocationsClient({ rows, total, filter }: { rows: LocRow[
   function doEstimate() {
     setMsg(null);
     start(async () => {
-      const r = await estimateJob(selection, type);
+      const r = await estimateJob(selection, type, keyword);
       if (r.error) { setEst(null); setMsg({ kind: "error", text: r.error }); } else setEst(r.estimate!);
     });
   }
   function doCreate() {
     if (!est?.ok) return;
-    const text = `Create a ${type.toUpperCase()} job for ${count.toLocaleString()} location(s)?\n\n` +
-      `Estimate: ${est.tilesNeeded} tile(s) to download, about ${est.minutesLow}-${est.minutesHigh} min (ESTIMATE), ` +
+    const text = `Create a ${type.toUpperCase()} job for ${count.toLocaleString()} location(s)` +
+      (type !== "overture" ? ` with keyword "${est.keyword}"` : "") + `?\n\n` +
+      (type !== "overture" ? `Google: ${est.googleTodo} location(s) to search (${est.googleSkipped} already done / covered), ` +
+        `about ${est.googleMinLow}-${est.googleMinHigh} min.\n` : "") +
+      `Overture: ${est.tilesNeeded} tile(s) to download, about ${est.minutesLow}-${est.minutesHigh} min (ESTIMATE), ` +
       `database ${est.dbSizeMb} -> ~${est.dbAfterMb} MB (limit ${est.limitMb} MB).\n\nThe worker on your PC runs it.`;
     if (!window.confirm(text)) return;
     start(async () => {
@@ -89,10 +104,15 @@ export default function LocationsClient({ rows, total, filter }: { rows: LocRow[
                 </label>
               ))}
             </fieldset>
-            <label className="text-xs text-slate-600">Keyword / profile {type === "overture" ? "(optional for Overture)" : ""}
-              <input value={keyword} onChange={(e) => { setKeyword(e.target.value); setMsg(null); }} placeholder="e.g. mental health"
-                     className="mt-1 block w-56 rounded border border-slate-300 bg-white px-2 py-1.5" />
-            </label>
+            <div className="text-xs text-slate-600">Keyword for Google {type === "overture" ? "(not used by Overture)" : "(required)"}
+              <span className="mt-1 block">
+                <KeywordPicker items={keywords} value={keyword} disabled={type === "overture"} box={box}
+                               onChange={(t) => { setKeyword(t); reset(); }} />
+              </span>
+              {type !== "overture" && keyword.trim() !== "" && !known.has(keyword.trim().toLowerCase()) && (
+                <span className="mt-1 block text-amber-700">not in the category list: it will be added as a new keyword</span>
+              )}
+            </div>
             <button onClick={doEstimate} disabled={busy} className="rounded bg-slate-900 px-3 py-1.5 text-white disabled:opacity-50">
               {busy && !est ? "Working…" : "1. Estimate"}
             </button>
@@ -132,7 +152,7 @@ export default function LocationsClient({ rows, total, filter }: { rows: LocRow[
                 Database <b>{est.dbSizeMb} MB → ~{est.dbAfterMb} MB</b> (limit {est.limitMb} MB):{" "}
                 {est.ok ? <span className="text-green-700">stays under the limit.</span> : <span className="font-semibold text-red-700">{est.reason}</span>}
               </p>
-              {est.google && <p className="mt-1 text-amber-800">{est.google}</p>}
+              {est.google && <p className="mt-1 text-blue-900">{est.google}</p>}
             </div>
           )}
           {msg && (
@@ -151,7 +171,8 @@ export default function LocationsClient({ rows, total, filter }: { rows: LocRow[
             <thead className="bg-slate-100 text-left text-slate-600">
               <tr>
                 <th className="px-3 py-2"><input type="checkbox" checked={allInFilter || pageAll} onChange={togglePage} disabled={allInFilter} title="this page" /></th>
-                {["Country", "State", "Postcode", "City", "Overture", "Google", "Overture rows", "Google rows", "Matched", "Flag"].map((h) => (
+                {["Country", "State", "Postcode", "City", "Overture (all categories)", `Google: ${keywordText || "keyword"}`,
+                  "Overture rows", "Overture match", "Google rows", "Merged", "People", "With email", "Flag"].map((h) => (
                   <th key={h} className="px-3 py-2 font-medium">{h}</th>
                 ))}
               </tr>
@@ -167,10 +188,23 @@ export default function LocationsClient({ rows, total, filter }: { rows: LocRow[
                   <td className="px-3 py-1.5">{r.postcode}</td>
                   <td className="px-3 py-1.5">{r.city}</td>
                   <td className="px-3 py-1.5"><Status s={r.overture_status} extra={r.overture_status === "done" ? r.overture_release : null} /></td>
-                  <td className="px-3 py-1.5"><Status s={r.google_status} /></td>
+                  <td className="px-3 py-1.5">
+                    <Status s={r.google_status} />
+                    {r.google_status === "covered" && r.covered_by_city && (
+                      <span className="ml-1 text-xs text-slate-500">by {r.covered_by_city} search ({r.covered_km} km)</span>
+                    )}
+                    {r.google_status === "done" && r.listings != null && (
+                      <span className="ml-1 text-xs text-slate-500">{r.listings} listings</span>
+                    )}
+                  </td>
                   <td className="px-3 py-1.5 text-right">{r.overture_rows.toLocaleString()}</td>
-                  <td className="px-3 py-1.5 text-right">{r.google_rows.toLocaleString()}</td>
-                  <td className="px-3 py-1.5 text-right">{r.matched.toLocaleString()}</td>
+                  <td className="px-3 py-1.5 text-right" title="Overture rows that match this keyword's profile and Google has not found yet">
+                    {r.kw_overture_rows == null ? <span className="text-slate-400">–</span> : r.kw_overture_rows.toLocaleString()}
+                  </td>
+                  <td className="px-3 py-1.5 text-right">{r.kw_google_rows.toLocaleString()}</td>
+                  <td className="px-3 py-1.5 text-right">{r.kw_matched.toLocaleString()}</td>
+                  <td className="px-3 py-1.5 text-right">{r.kw_people.toLocaleString()}</td>
+                  <td className="px-3 py-1.5 text-right">{r.kw_with_email.toLocaleString()}</td>
                   <td className="px-3 py-1.5 text-xs text-slate-500">{r.coord_flag}</td>
                 </tr>
               ))}

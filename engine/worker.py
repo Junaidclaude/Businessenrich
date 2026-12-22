@@ -7,7 +7,10 @@ never get the same job: engine_claim_job uses a row lock), runs it, and writes p
     options: --name local-worker
 
 - Overture part: overture_area.run_country (existing overture_collector logic: tiles, resume-safe downloads).
-- Google part: a STUB for now. Google locations are marked 'not_implemented' (phase C).
+- Google part (PLAN_V2 K2): per location x the job's keyword, google_area.py --apply runs in its own process
+  (own Chrome, polite website visits, strict merge rules). Locations already done / covered for the keyword are
+  skipped (also when an earlier search of the SAME job covered them). A Google block page stops the whole job.
+  Pause / Cancel are checked between locations (a running location finishes first).
 - Pause / Cancel (from the admin page) are checked between tiles, batches and steps. A paused job keeps its
   finished locations; Resume continues with the rest. Nothing is ever merged or deleted here.
 - Engine key only from engine/.env (never printed; blanked in every error text).
@@ -15,7 +18,11 @@ never get the same job: engine_claim_job uses a row lock), runs it, and writes p
 """
 
 import argparse
+import ast
 import os
+import re
+import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -26,6 +33,7 @@ import common as C
 import load_to_supabase as L
 import overture_area as OA
 import overture_collector as OC
+import merge_apply as MA
 
 VERSION = "engine-worker/0.1"
 HEARTBEAT_SECONDS = 5
@@ -116,20 +124,16 @@ class Worker:
             totals = {"rows_loaded": 0, "db_before": None, "db_after": None}
             if any(r["overture_status"] in ("pending", "running") for r in jl):
                 self.overture(job, jl, totals)
+                self.link_locations()
             jl = self.job_locations(jid)
-            g = [r for r in jl if r["google_status"] in ("pending", "running")]
-            if g:
-                self.check_stop(job)
-                self.set_jl(jid, [(r["location_id"], {"google_status": "not_implemented"}) for r in g],
-                            "google stub (phase C)")
-                self.log(f"   Google: {len(g)} location(s) marked 'not_implemented' (phase C)")
+            if any(r["google_status"] in ("pending", "running") for r in jl):
+                self.google(job, jl, totals)
             jl = self.job_locations(jid)
             done = sum(1 for r in jl if r["overture_status"] in ("done", "already_done", "skip")
-                       and r["google_status"] in ("done", "already_done", "skip", "not_implemented"))
+                       and r["google_status"] in ("done", "already_done", "skip"))
             failed = sum(1 for r in jl if "failed" in (r["overture_status"], r["google_status"]))
             body = {"status": "failed" if failed else "done", "locations_done": done, "locations_failed": failed,
-                    "finished_at": now_iso(), "progress_text": "finished" + (" (Google: not implemented yet)" if g else ""),
-                    "rows_loaded": totals["rows_loaded"]}
+                    "finished_at": now_iso(), "progress_text": "finished", "rows_loaded": totals["rows_loaded"]}
             if failed:
                 body["error"] = f"{failed} location(s) failed - see the location rows"
             if totals["db_before"] is not None:
@@ -139,6 +143,7 @@ class Worker:
         except Halt as h:
             jl = self.job_locations(jid)
             back = [(r["location_id"], {"overture_status": "pending"}) for r in jl if r["overture_status"] == "running"]
+            back += [(r["location_id"], {"google_status": "pending"}) for r in jl if r["google_status"] == "running"]
             if str(h) == "paused" and back:
                 self.set_jl(jid, back, "pause: back to pending")
             self.log(f"JOB {jid}: {h} in the browser - stopped here" + (" (resume continues)" if str(h) == "paused" else ""))
@@ -151,6 +156,8 @@ class Worker:
                 jl = self.job_locations(jid)
                 bad = [(r["location_id"], {"overture_status": "failed", "error": msg[:500]})
                        for r in jl if r["overture_status"] in ("running", "pending")]
+                bad += [(r["location_id"], {"google_status": "failed", "error": msg[:500]})
+                        for r in jl if r["google_status"] in ("running", "pending")]
                 if bad:
                     self.set_jl(jid, bad, "mark failed")
                 OA.patch(self.db, "jobs", {"id": f"eq.{jid}"},
@@ -216,6 +223,90 @@ class Worker:
                 "rows_loaded": totals["rows_loaded"], "db_size_mb_before": totals["db_before"],
                 "db_size_mb_after": totals["db_after"]}, "job counters")
 
+    def reviews(self):
+        """Review items an admin ACCEPTED in the web app are merged here (the web app has no secret key)."""
+        try:
+            n = MA.accept_reviews(self.db, self.log)
+            if n:
+                self.log(f"review queue: {n} accepted item(s) merged")
+        except Exception as e:  # noqa: BLE001  (a review problem must not stop the job loop)
+            self.log(f"review queue FAILED (nothing else affected): {C.redact(str(e))[:400]}")
+
+    def link_locations(self):
+        """new Overture rows get businesses.location_id (link_locations.py; only empty values are filled)."""
+        try:
+            p = subprocess.run([sys.executable, "-u", os.path.join(C.ENGINE, "link_locations.py"), "--apply"],
+                               cwd=C.ENGINE, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=1800, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+            last = (p.stdout.strip().splitlines() or [""])[-1]
+            self.log(f"   link locations: {last}" if p.returncode == 0 else
+                     f"   link locations FAILED (job continues): {C.redact((p.stdout + p.stderr)[-400:])}")
+        except Exception as e:  # noqa: BLE001  (a missing link only hides counts; the load itself is fine)
+            self.log(f"   link locations FAILED (job continues): {C.redact(str(e))}")
+
+    # ------------------------------------------------------------------------------------------ Google
+    def google(self, job, jl, totals):
+        jid = job["id"]
+        kw_id, kw = job.get("keyword_id"), (job.get("keyword_text") or "").strip()
+        if kw_id and not kw:
+            rows = self.db.call("GET", "/keywords", "keyword", params={"select": "text", "id": f"eq.{kw_id}"}).json()
+            kw = rows[0]["text"] if rows else ""
+        if not kw or not kw_id:
+            raise OA.JobError("this Google job has no keyword")
+        todo = [r for r in jl if r["google_status"] in ("pending", "running")]
+        s = OA.settings(self.db)   # admin Settings page: radius / zoom / cover radius (safe defaults if missing)
+        gs = {"google_radius_km": float(s.get("google_radius_km") or 5), "google_zoom": int(s.get("google_zoom") or 13),
+              "cover_km": float(s.get("cover_km") if s.get("cover_km") is not None else 5)}
+        self.log(f"   Google '{kw}': {len(todo)} location(s) to search (radius {gs['google_radius_km']:g} km, "
+                 f"zoom {gs['google_zoom']}, cover {gs['cover_km']:g} km)")
+        for n, r in enumerate(todo, start=1):
+            self.check_stop(job)
+            lid, loc = r["location_id"], r["locations"] or {}
+            st = self.db.call("GET", "/location_keyword_status", "keyword status", params={
+                "select": "google_status,kw_google_rows", "location_id": f"eq.{lid}", "keyword_id": f"eq.{kw_id}"}).json()
+            if st and st[0]["google_status"] in ("done", "covered"):
+                self.set_jl(jid, [(lid, {"google_status": "already_done", "google_rows": st[0]["kw_google_rows"]})],
+                            "google already done")
+                self.log(f"   Google {n}/{len(todo)}: {loc.get('city')} {loc.get('postcode')} already {st[0]['google_status']} - skipped")
+                continue
+            self.set_jl(jid, [(lid, {"google_status": "running"})], "google running")
+            self.set_progress(job, f"Google {n}/{len(todo)}: '{kw}' in {loc.get('city')} {loc.get('state')} {loc.get('postcode')}")
+            logp = os.path.join(C.STATE_DIR, f"google_job_{jid}_loc_{lid}.log")
+            cmd = [sys.executable, "-u", os.path.join(C.ENGINE, "google_area.py"), "--locations", str(lid),
+                   "--keyword", kw, "--apply", "--rescrape",
+                   "--radius-km", str(gs["google_radius_km"]), "--zoom", str(gs["google_zoom"]),
+                   "--cover-km", str(gs["cover_km"])]
+            t0 = time.time()
+            with open(logp, "w", encoding="utf-8") as fh:
+                proc = subprocess.run(cmd, cwd=C.ENGINE, stdout=fh, stderr=subprocess.STDOUT, timeout=3 * 3600,
+                                      env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+            with open(logp, encoding="utf-8", errors="replace") as fh:
+                out = fh.read()
+            mins = (time.time() - t0) / 60
+            if proc.returncode != 0:
+                tail = C.redact("\n".join(out.strip().splitlines()[-6:]))[:500]
+                self.set_jl(jid, [(lid, {"google_status": "failed", "error": tail})], "google failed")
+                self.db.upsert("tasks", [{"keyword_id": kw_id, "location_id": lid, "status": "failed",
+                                          "error_kind": "blocked" if "Google is blocking" in out else "error",
+                                          "last_error": tail}], "keyword_id,location_id", "task failed")
+                self.log(f"   Google {n}/{len(todo)}: FAILED after {mins:.0f} min (log {os.path.relpath(logp, C.ROOT)})")
+                if "Google is blocking" in out:
+                    raise OA.JobError("Google shows a block / captcha page: the job stopped (nothing worked around). Try again later.")
+                continue
+            m = re.search(r"written: (\{.*\})", out)
+            written = ast.literal_eval(m.group(1)) if m else {}   # the dict google_area prints
+            new_rows = sum(written.get(k, 0) for k in ("new", "enrich", "review"))
+            found = new_rows + written.get("update", 0) + written.get("unchanged", 0)
+            totals["rows_loaded"] += new_rows
+            self.set_jl(jid, [(lid, {"google_status": "done", "google_rows": found, "error": ""})], "google done")
+            self.log(f"   Google {n}/{len(todo)}: done in {mins:.0f} min: {written}")
+            fin = self.job_locations(jid)
+            OA.patch(self.db, "jobs", {"id": f"eq.{jid}"}, {
+                "locations_done": sum(1 for x in fin if x["overture_status"] in ("done", "already_done", "skip")
+                                      and x["google_status"] in ("done", "already_done", "skip")),
+                "locations_failed": sum(1 for x in fin if "failed" in (x["overture_status"], x["google_status"])),
+                "rows_loaded": totals["rows_loaded"]}, "job counters")
+
     # ------------------------------------------------------------------------------------------ loop
     def claim(self):
         rows = self.db.rpc("engine_claim_job", "claim a job", {"p_worker": self.name})
@@ -239,6 +330,7 @@ class Worker:
             if job:
                 self.run(job)
                 continue
+            self.reviews()
             if once:
                 self.log("queue empty - stopping (--once)")
                 return

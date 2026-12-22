@@ -41,6 +41,8 @@ import sys
 import time
 from collections import Counter, defaultdict
 
+import people_names as PN
+
 import common as C
 import overture_area as OA
 import overture_collector as OC
@@ -421,6 +423,8 @@ def main():
     ap.add_argument("--keyword", default="mental health")
     ap.add_argument("--radius-km", type=float, default=5.0)
     ap.add_argument("--zoom", type=int, default=13)
+    ap.add_argument("--cover-km", type=float, default=None,
+                    help="neighbours within this distance count as 'covered' (default: the same as --radius-km)")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--apply", action="store_true")
@@ -664,11 +668,19 @@ def main():
             out["socials sent"] += len(socials)
         people = people_of(r)
         if people:
-            have = {x["name"].lower() for x in OA.get_all(db, "/people", {"select": "name", "business_id": f"eq.{bid}",
-                                                                          "order": "id"}, "read people")}
+            old_p = OA.get_all(db, "/people", {"select": "id, name, is_person, duplicate_of", "business_id": f"eq.{bid}",
+                                               "order": "id"}, "read people")
+            have = {x["name"].lower() for x in old_p}
+            mains = [x for x in old_p if x.get("is_person", True) and not x.get("duplicate_of")]
+
+            def copy_of(name):   # P2b: same person already saved under another spelling -> mark the new row as a copy
+                return next((x["id"] for x in mains if PN.same_person(name, x["name"])), None)
             new_p = [{"business_id": bid, "name": p["name"], "role": p["role"] or "unknown",
                       "role_text": p.get("snippet", "")[:300], "evidence_url": p["page_url"], "source": "website_crawl",
-                      "confidence": "medium" if p["role"] and p["role"] != "unknown" else "low"}
+                      "confidence": "medium" if p["role"] and p["role"] != "unknown" else "low",
+                      # P2: name parts, job title, seniority, person check (people_names.py; only from the page text)
+                      **PN.parse(p["name"], p["role"] or "unknown", p.get("snippet", "")[:300]), "name_parsed_at": now(),
+                      "duplicate_of": copy_of(p["name"])}
                      for p in people if p["name"].lower() not in have]
             if new_p:
                 db.call("POST", "/people", "insert people", body=new_p, prefer="return=minimal")
@@ -685,6 +697,21 @@ def main():
         if lid in ids:
             body["google_done_at"] = now()
         db.upsert("location_stats", [body], "location_id", "location_stats google")
+    # tasks: this keyword is now 'done' at each searched location (+ covered neighbours, + keyword counts)
+    task_rows = [{"keyword_id": kw_id, "location_id": l["location_id"], "status": "done", "finished_at": now(),
+                  "listings": scraped[l["location_id"]]["listings"],
+                  "cover_km": a.radius_km if a.cover_km is None else a.cover_km,
+                  "places_new": sum(1 for d in decisions if d["r"].get("_loc") == l["location_id"]
+                                    and d["decision"] in ("new", "enrich", "review")),
+                  "error_kind": "", "last_error": ""} for l in locs]
+    db.upsert("tasks", task_rows, "keyword_id,location_id", "tasks done")
+    try:
+        cov = db.rpc("engine_mark_covered", "mark covered",
+                     {"p_keyword_id": kw_id, "p_km": a.radius_km if a.cover_km is None else a.cover_km})
+        stn = db.rpc("engine_refresh_keyword_stats", "keyword stats", {"p_keyword_id": kw_id})
+        say(f"tasks: {len(task_rows)} done, {cov} neighbour location(s) covered, keyword stats rows {stn}")
+    except SystemExit:
+        say("note: engine_keywords_1.sql is not run yet -> covered / keyword stats skipped")
     if conflicts_all:
         cpath = C.free_name(os.path.join(C.REPORTS, "google_area_conflicts.csv"))
         with open(cpath, "w", encoding="utf-8-sig", newline="") as fh:

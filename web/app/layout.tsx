@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Business viewer (local)",
+  title: "BusinessEnrich: local business data",
   robots: { index: false, follow: false },
 };
 

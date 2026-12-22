@@ -10,5 +10,5 @@ export async function signOut() {
     const supabase = await createClient(env);
     await supabase.auth.signOut();
   }
-  redirect("/login");
+  redirect("/");
 }

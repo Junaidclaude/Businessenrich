@@ -4,12 +4,15 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const ADMIN_PAGE_SIZE = 50;
 export const OVERTURE_STATUSES = ["not done", "queued", "running", "done"] as const;
-export const GOOGLE_STATUSES = ["not done", "queued", "running", "done"] as const;
+// Google status is per location AND keyword (tasks table); "covered" = a nearby search of the same keyword reached it
+export const GOOGLE_STATUSES = ["not done", "queued", "running", "done", "covered", "failed"] as const;
 export const JOB_TYPES = ["overture", "google", "both"] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 export const ONLINE_SECONDS = 60; // heartbeat younger than this = engine online
+// Google estimate per location (Phase C test: 1-11 min Google + 4-12 min websites; ~0.25 MB per location)
+export const GOOGLE_MIN_LOW = 8, GOOGLE_MIN_HIGH = 25, GOOGLE_MB_PER_LOCATION = 0.3;
 
-export type LocFilter = { country: string; state: string; q: string; ov: string; gg: string };
+export type LocFilter = { country: string; state: string; q: string; ov: string; gg: string; kw?: string };
 export type Selection = { ids?: number[]; filter?: LocFilter };
 
 type SP = Record<string, string | string[] | undefined>;
@@ -25,6 +28,7 @@ export function parseLocFilter(sp: SP): LocFilter & { page: number } {
     q: one(sp.q).replace(/[^\p{L}\p{N} '\-]/gu, "").trim().slice(0, 60),
     ov: (OVERTURE_STATUSES as readonly string[]).includes(ov) ? ov : "",
     gg: (GOOGLE_STATUSES as readonly string[]).includes(gg) ? gg : "",
+    kw: one(sp.kw).replace(/\D/g, "").slice(0, 12), // keyword id (digits only)
     page: Math.max(1, Number.parseInt(one(sp.page) || "1", 10) || 1),
   };
 }
@@ -37,6 +41,7 @@ export function locHref(f: LocFilter & { page?: number }, change: Partial<LocFil
   if (g.q) p.set("q", g.q);
   if (g.ov) p.set("ov", g.ov);
   if (g.gg) p.set("gg", g.gg);
+  if (g.kw) p.set("kw", g.kw);
   if (g.page && g.page > 1) p.set("page", String(g.page));
   const s = p.toString();
   return "/admin/locations" + (s ? "?" + s : "");
@@ -47,9 +52,10 @@ export function likeText(s: string): string {
   return s.replace(/[\\%_]/g, (c) => "\\" + c);
 }
 
-/** RPC parameters for a selection (ids OR the same filter as the locations page). */
-export function selectionParams(sel: Selection) {
-  if (sel.ids && sel.ids.length) return { p_ids: sel.ids };
+/** RPC parameters for a selection (ids OR the same filter as the locations page). The keyword decides what
+ *  the Google filter means (Google status is per location AND keyword). */
+export function selectionParams(sel: Selection, keywordId: number | null = null) {
+  if (sel.ids && sel.ids.length) return { p_ids: sel.ids, p_keyword_id: keywordId };
   const f = sel.filter ?? { country: "", state: "", q: "", ov: "", gg: "" };
   return {
     p_ids: null,
@@ -58,6 +64,7 @@ export function selectionParams(sel: Selection) {
     p_search: f.q ? likeText(f.q) : null,
     p_overture: f.ov || null,
     p_google: f.gg || null,
+    p_keyword_id: keywordId,
   };
 }
 
@@ -98,11 +105,13 @@ export type CountryEstimate = {
   country: string; locations: number; overtureDone: number; notDone: number; forBbox: number;
   bbox: Box | null; tilesTotal: number; tilesAlreadyDone: number; tilesNeeded: number;
   minutesLow: number; minutesHigh: number; expectedRows: number; expectedMb: number; rowsBasis: string;
+  googleTodo: number;
 };
 export type Estimate = {
   ok: boolean; reason: string; type: JobType; locations: number; countries: CountryEstimate[];
   tilesNeeded: number; tilesAlreadyDone: number; minutesLow: number; minutesHigh: number;
   dbSizeMb: number; expectedMb: number; dbAfterMb: number; limitMb: number; google: string; madeAt: string;
+  keyword: string; googleTodo: number; googleSkipped: number; googleMinLow: number; googleMinHigh: number; googleMb: number;
 };
 
 type Settings = {
@@ -113,11 +122,12 @@ type Settings = {
 type InputRow = {
   country: string; locations: number; overture_done: number; not_done: number; not_done_for_bbox: number;
   min_lat: number | null; max_lat: number | null; min_lng: number | null; max_lng: number | null;
-  locations_in_bbox_not_done: number; avg_rows_per_done_location: number | null;
+  locations_in_bbox_not_done: number; avg_rows_per_done_location: number | null; google_todo: number;
 };
 
 /** The Run panel's ESTIMATE. Read-only. The worker checks the real size again before it loads anything. */
-export async function makeEstimate(supabase: SupabaseClient, sel: Selection, type: JobType): Promise<Estimate> {
+export async function makeEstimate(supabase: SupabaseClient, sel: Selection, type: JobType,
+                                   kw: { id: number | null; text: string } = { id: null, text: "" }): Promise<Estimate> {
   const [st, size, tiles] = await Promise.all([
     supabase.from("engine_settings").select("*").eq("id", 1).single(),
     supabase.rpc("engine_db_size_mb"),
@@ -128,7 +138,7 @@ export async function makeEstimate(supabase: SupabaseClient, sel: Selection, typ
   if (tiles.error) throw new Error("overture_tiles: " + tiles.error.message);
   const s = st.data as Settings;
   const margin = Number(s.margin_deg);
-  const inp = await supabase.rpc("engine_estimate_input", { ...selectionParams(sel), p_margin: margin });
+  const inp = await supabase.rpc("engine_estimate_input", { ...selectionParams(sel, kw.id), p_margin: margin });
   if (inp.error) throw new Error("estimate: " + inp.error.message);
   const rows = (inp.data ?? []) as InputRow[];
   const limit = Math.min(400, Number(s.size_limit_mb));
@@ -141,6 +151,8 @@ export async function makeEstimate(supabase: SupabaseClient, sel: Selection, typ
       country: r.country, locations: r.locations, overtureDone: r.overture_done, notDone: r.not_done,
       forBbox: r.not_done_for_bbox, bbox: null, tilesTotal: 0, tilesAlreadyDone: 0, tilesNeeded: 0,
       minutesLow: 0, minutesHigh: 0, expectedRows: 0, expectedMb: 0, rowsBasis: "",
+      // a NEW keyword (no id yet) has never been searched anywhere: every location is still to do
+      googleTodo: type === "overture" ? 0 : kw.id ? Number(r.google_todo) : r.locations,
     };
     if (!doOverture || r.not_done === 0 || r.min_lat === null || r.min_lng === null || r.max_lat === null || r.max_lng === null) return c;
     c.bbox = [r4(r.min_lng - margin), r4(r.min_lat - margin), r4(r.max_lng + margin), r4(r.max_lat + margin)];
@@ -165,10 +177,13 @@ export async function makeEstimate(supabase: SupabaseClient, sel: Selection, typ
 
   const sum = (k: keyof CountryEstimate) => countries.reduce((a, c) => a + (c[k] as number), 0);
   const locations = sum("locations");
-  const expectedMb = Math.round(sum("expectedMb") * 10) / 10;
+  const googleTodo = sum("googleTodo");
+  const googleMb = Math.round(googleTodo * GOOGLE_MB_PER_LOCATION * 10) / 10;
+  const expectedMb = Math.round((sum("expectedMb") + googleMb) * 10) / 10;
   const dbAfter = Math.round((dbSize + expectedMb) * 10) / 10;
   let ok = true, reason = "";
   if (locations === 0) { ok = false; reason = "No locations selected."; }
+  else if (type !== "overture" && !kw.text) { ok = false; reason = "A Google job needs a keyword: choose one in the Run panel."; }
   else if (locations > 20000) {
     ok = false;
     reason = `Too many locations in one job: ${locations.toLocaleString()} selected, at most 20,000 per job ` +
@@ -184,7 +199,12 @@ export async function makeEstimate(supabase: SupabaseClient, sel: Selection, typ
     tilesNeeded: sum("tilesNeeded"), tilesAlreadyDone: sum("tilesAlreadyDone"),
     minutesLow: Math.round(sum("minutesLow")), minutesHigh: Math.round(sum("minutesHigh")),
     dbSizeMb: dbSize, expectedMb, dbAfterMb: dbAfter, limitMb: limit,
-    google: type === "overture" ? "" : "Google part is not implemented yet (phase C): its locations will be marked 'not implemented'.",
+    google: type === "overture" ? "" :
+      `Google "${kw.text}": ${googleTodo.toLocaleString()} location(s) to search, ${(locations - googleTodo).toLocaleString()} ` +
+      `already done or covered for this keyword (skipped). About ${googleTodo * GOOGLE_MIN_LOW}-${googleTodo * GOOGLE_MIN_HIGH} min ` +
+      `(Chrome on your PC + polite website visits), about ${googleMb} MB.`,
     madeAt: new Date().toISOString(),
+    keyword: kw.text, googleTodo, googleSkipped: type === "overture" ? 0 : locations - googleTodo,
+    googleMinLow: googleTodo * GOOGLE_MIN_LOW, googleMinHigh: googleTodo * GOOGLE_MIN_HIGH, googleMb,
   };
 }

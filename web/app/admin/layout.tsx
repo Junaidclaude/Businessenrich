@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { readPublicEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
 import { checkAdmin } from "@/lib/admin";
+import AppShell from "@/components/shell/AppShell";
 
 export const dynamic = "force-dynamic";
 
@@ -40,16 +41,5 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     );
   }
 
-  return (
-    <div className="mx-auto max-w-[1500px] p-4">
-      <nav className="mb-4 flex flex-wrap items-center gap-4 border-b border-slate-200 pb-3 text-sm">
-        <span className="font-semibold">Admin</span>
-        <Link href="/admin/locations" className="text-blue-700 hover:underline">Locations</Link>
-        <Link href="/admin/jobs" className="text-blue-700 hover:underline">Jobs</Link>
-        <Link href="/" className="text-slate-500 hover:underline">Businesses</Link>
-        <span className="ml-auto text-slate-500">{email}</span>
-      </nav>
-      {children}
-    </div>
-  );
+  return <AppShell email={email} admin>{children}</AppShell>;
 }
