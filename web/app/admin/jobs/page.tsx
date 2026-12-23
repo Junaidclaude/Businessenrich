@@ -74,7 +74,7 @@ export default async function AdminJobs({ searchParams }: {
 
       {jobs.length === 0 ? (
         <div className="rounded-lg bg-white p-10 text-center text-slate-500 shadow-sm">
-          No jobs yet. Select locations on the <Link href="/admin/locations" className="text-blue-700 underline">Locations</Link> page.
+          No jobs yet. Start one on the <Link href="/admin/collect" className="text-blue-700 underline">Collect</Link> page (Run on your PC).
         </div>
       ) : (
         <div className="overflow-x-auto rounded-lg bg-white shadow-sm">

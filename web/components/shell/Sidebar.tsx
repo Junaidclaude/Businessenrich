@@ -15,8 +15,9 @@ const WORKSPACE: Item[] = [
   { href: "/dashboard", label: "Dashboard", icon: "chart" },
 ];
 const ADMIN: Item[] = [
-  { href: "/admin/locations", label: "Coverage", icon: "map" },
+  { href: "/admin/collect", label: "Collect", icon: "grid" },
   { href: "/admin/keywords", label: "Keywords", icon: "tag" },
+  { href: "/admin/categories", label: "Categories", icon: "layers" },
   { href: "/admin/jobs", label: "Jobs", icon: "play" },
   { href: "/admin/review", label: "Review queue", icon: "merge" },
   { href: "/admin/conflicts", label: "Conflicts", icon: "alert" },
@@ -29,7 +30,9 @@ const ICONS = {
   users: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8",
   chart: "M3 3v18h18M7 15l4-4 3 3 5-6",
   list: "M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01",
+  grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   map: "M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14",
+  layers: "M12 3 2 8l10 5 10-5-10-5zM2 13l10 5 10-5M2 18l10 5 10-5",
   tag: "M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8zM7.5 7.5h.01",
   play: "M5 3l14 9-14 9V3z",
   merge: "M8 6v6a4 4 0 0 0 4 4h4M8 6a2 2 0 1 0 0-.01M18 16a2 2 0 1 0 0 .01M8 12v9",

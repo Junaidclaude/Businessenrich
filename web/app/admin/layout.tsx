@@ -24,7 +24,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         <p className="text-slate-600">The check itself failed (this does not mean you are not an admin):</p>
         <p className="mt-2 rounded bg-red-50 p-2 font-mono text-sm text-red-800">{check.error}</p>
         <p className="mt-3 text-sm text-slate-600">Reload the page. If it keeps happening, sign out and sign in again.</p>
-        <Link href="/admin/locations" className="mt-5 inline-block rounded border border-slate-300 px-3 py-1.5 text-sm">Reload</Link>
+        <Link href="/admin/collect" className="mt-5 inline-block rounded border border-slate-300 px-3 py-1.5 text-sm">Reload</Link>
       </main>
     );
   }

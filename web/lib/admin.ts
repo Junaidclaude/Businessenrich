@@ -33,20 +33,6 @@ export function parseLocFilter(sp: SP): LocFilter & { page: number } {
   };
 }
 
-export function locHref(f: LocFilter & { page?: number }, change: Partial<LocFilter & { page: number }> = {}): string {
-  const g = { ...f, ...change };
-  const p = new URLSearchParams();
-  if (g.country) p.set("country", g.country);
-  if (g.state) p.set("state", g.state);
-  if (g.q) p.set("q", g.q);
-  if (g.ov) p.set("ov", g.ov);
-  if (g.gg) p.set("gg", g.gg);
-  if (g.kw) p.set("kw", g.kw);
-  if (g.page && g.page > 1) p.set("page", String(g.page));
-  const s = p.toString();
-  return "/admin/locations" + (s ? "?" + s : "");
-}
-
 /** Escape % and _ so the search is literal inside ILIKE. */
 export function likeText(s: string): string {
   return s.replace(/[\\%_]/g, (c) => "\\" + c);

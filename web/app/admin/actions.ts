@@ -81,7 +81,7 @@ export async function createJob(sel: Selection, type: string, keyword: string): 
     });
     if (error) return { error: error.message };
     revalidatePath("/admin/jobs");
-    revalidatePath("/admin/locations");
+    revalidatePath("/admin/collect");
     return { jobId: Number(data) };
   } catch (e) {
     return { error: (e as Error).message };
@@ -97,5 +97,5 @@ export async function setJobStatus(formData: FormData): Promise<void> {
   const { error } = await supabase.from("jobs").update({ status }).eq("id", id);
   if (error) throw new Error(`job ${id}: ${error.message}`);
   revalidatePath("/admin/jobs");
-  revalidatePath("/admin/locations");
+  revalidatePath("/admin/collect");
 }

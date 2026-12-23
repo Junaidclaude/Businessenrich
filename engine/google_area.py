@@ -712,6 +712,12 @@ def main():
         say(f"tasks: {len(task_rows)} done, {cov} neighbour location(s) covered, keyword stats rows {stn}")
     except SystemExit:
         say("note: engine_keywords_1.sql is not run yet -> covered / keyword stats skipped")
+    try:  # our category for the new / enriched Google rows, automatic (category_4.sql): a new Google category
+        cat = db.rpc("auto_categorize", "categories", {})  # text gets its own category in the right Main / Sub
+        say(f"categories: {cat.get('new_categories', 0)} new, businesses set {cat.get('set_new', 0)}, "
+            f"changed {cat.get('changed', 0)}, still empty {cat.get('still_empty', 0)}, skipped {cat.get('skipped_texts', [])}")
+    except SystemExit:
+        say("note: category_4.sql is not run yet -> categories skipped")
     if conflicts_all:
         cpath = C.free_name(os.path.join(C.REPORTS, "google_area_conflicts.csv"))
         with open(cpath, "w", encoding="utf-8-sig", newline="") as fh:

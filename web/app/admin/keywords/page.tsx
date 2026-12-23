@@ -99,7 +99,7 @@ export default async function AdminKeywords({ searchParams }: {
                 <td className="px-3 py-1.5 text-right whitespace-nowrap">
                   <Link href={`/admin/keywords/${r.keyword_id}`} className="text-blue-700 hover:underline">Profile</Link>
                   {" · "}
-                  <Link href={`/admin/locations?kw=${r.keyword_id}`} className="text-blue-700 hover:underline">Coverage</Link>
+                  <Link href="/admin/collect" className="text-blue-700 hover:underline">Collect</Link>
                 </td>
               </tr>
             ))}

@@ -43,7 +43,7 @@ export default async function Home() {
     { href: "/people", icon: "users" as const, title: "Find people", text: "Owners, directors, managers: with the page that names them." },
     { href: "/dashboard", icon: "chart" as const, title: "Dashboard", text: "What is in the database and how complete it is." },
     ...(admin ? [
-      { href: "/admin/locations", icon: "map" as const, title: "Coverage & run jobs", text: "See what is searched per keyword and start a Google / Overture job." },
+      { href: "/admin/collect", icon: "map" as const, title: "Collect & run jobs", text: "How complete each keyword and place is, and start a Google / Overture job." },
       { href: "/admin/keywords", icon: "tag" as const, title: "Keywords", text: "Keyword profiles: which categories and names count for a keyword." },
     ] : []),
   ];

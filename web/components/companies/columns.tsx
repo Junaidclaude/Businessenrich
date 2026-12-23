@@ -16,10 +16,10 @@ const trunc = (v: unknown, cls = "") => (v ? <div className={`truncate ${cls}`} 
 
 export const COLUMNS: Col[] = [
   // ---- shown by default
-  { key: "category", label: "Category", width: 180, def: true, group: "Business", cell: (r) => <>
-      {trunc(r.final_categories?.name ?? r.google_category, "font-medium text-slate-700")}
-      {r.google_category && r.final_categories?.name && r.google_category !== r.final_categories.name && trunc(r.google_category, "text-xs text-slate-400")}
-    </> },
+  { key: "category", label: "Category", width: 180, def: true, group: "Business", // our category (Main › Sub › Category)
+    cell: (r) => trunc(r.final_categories?.name, "font-medium text-slate-700") },
+  { key: "google_category", label: "Google category", width: 180, def: true, group: "Business", // what Google says
+    cell: (r) => trunc(r.google_category, "text-slate-600") },
   { key: "location", label: "Location", width: 150, def: true, group: "Location", cell: (r) => <>
       {trunc(r.suburb, "text-slate-700")}
       <div className="text-xs font-medium text-slate-400">{[r.state, r.postcode, r.country].filter(Boolean).join(" · ")}</div>
@@ -56,7 +56,6 @@ export const COLUMNS: Col[] = [
       return u ? <a href={u} target="_blank" rel="noopener noreferrer" className="relative z-10 block truncate text-indigo-600 hover:underline" title={u}>{u.replace(/^https?:\/\/(www\.)?/, "")}</a> : dash;
     } },
   { key: "e164", label: "Phone (intl)", width: 140, def: false, group: "Contact", select: "phone_e164", cell: (r) => t(r.phone_e164) },
-  { key: "google_category", label: "Google category", width: 180, def: false, group: "Business", cell: (r) => trunc(r.google_category) },
   { key: "overture_category", label: "Overture category", width: 180, def: false, group: "Business", select: "overture_category", cell: (r) => trunc(r.overture_category) },
   { key: "category_id", label: "Category ID", width: 100, def: false, group: "Business", select: "final_category_id", cell: (r) => t(r.final_category_id) },
   { key: "business_status", label: "Business status", width: 130, def: false, group: "Google listing", select: "business_status", cell: (r) => t(r.business_status) },

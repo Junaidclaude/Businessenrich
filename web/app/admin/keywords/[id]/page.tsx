@@ -57,7 +57,7 @@ export default async function KeywordProfile({ params }: { params: Promise<{ id:
             profile: {prof?.has_profile ? "saved" : "default (not saved yet)"}
           </p>
         </div>
-        <Link href={`/admin/locations?kw=${kw.id}`} className="rounded border border-slate-300 px-3 py-1.5 text-sm">Open in Coverage</Link>
+        <Link href="/admin/collect" className="rounded border border-slate-300 px-3 py-1.5 text-sm">Open Collect</Link>
       </header>
 
       {errors.length > 0 && <div className="rounded bg-red-50 p-3 text-sm text-red-700">Could not read from Supabase: {errors.join(" | ")}</div>}
