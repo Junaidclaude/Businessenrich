@@ -4,17 +4,19 @@ import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { previewProfile, saveProfile, type Preview } from "@/app/admin/keywords/actions";
 
-export type Cat = { final_id: string; name: string; is_business_like: boolean };
+/** YOUR category list: a Business Category (id C##, group "") or a subcategory (G/O####, group = its Business Category) */
+export type Cat = { id: string; name: string; group: string };
+const catLabel = (c: Cat) => c.group ? `${c.name} — ${c.group} · ${c.id}` : `ALL of ${c.name} (Business Category) · ${c.id}`;
 
 const split = (s: string) => s.split(/[,\n]/).map((x) => x.trim().toLowerCase()).filter(Boolean);
 
-/** Keyword profile: categories (each includes everything under it) + name words + exclude words. Preview, then Save. */
+/** Keyword profile: subcategories / whole Business Categories + name words + exclude words. Preview, then Save. */
 export default function ProfileEditor({ keywordId, cats, initial }: {
   keywordId: number; cats: Cat[]; initial: { cats: string[]; words: string[]; excl: string[]; note: string };
 }) {
   const router = useRouter();
-  const byId = useMemo(() => new Map(cats.map((c) => [c.final_id, c])), [cats]);
-  const byLabel = useMemo(() => new Map(cats.map((c) => [`${c.name} · ${c.final_id}`, c.final_id])), [cats]);
+  const byId = useMemo(() => new Map(cats.map((c) => [c.id, c])), [cats]);
+  const byLabel = useMemo(() => new Map(cats.map((c) => [catLabel(c), c.id])), [cats]);
   const [sel, setSel] = useState<string[]>(initial.cats);
   const [find, setFind] = useState("");
   const [words, setWords] = useState(initial.words.join(", "));
@@ -50,21 +52,22 @@ export default function ProfileEditor({ keywordId, cats, initial }: {
       <h2 className="font-semibold">Profile</h2>
 
       <div>
-        <div className="text-xs text-slate-500">Categories (each one also includes every category under it)</div>
+        <div className="text-xs text-slate-500">Subcategories of your list (a Business Category = all its subcategories)</div>
         <div className="mt-1 flex flex-wrap gap-1.5">
           {sel.length === 0 && <span className="text-sm text-slate-400">no category</span>}
           {sel.map((fid) => (
             <span key={fid} className="flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-sm text-indigo-900 ring-1 ring-indigo-200">
-              {byId.get(fid)?.name ?? fid} <span className="text-xs text-indigo-500">{fid}</span>
+              {byId.get(fid)?.group === "" ? "ALL of " : ""}{byId.get(fid)?.name ?? fid} <span className="text-xs text-indigo-500">{fid}</span>
+              {byId.get(fid)?.group ? <span className="text-xs text-indigo-400">· {byId.get(fid)?.group}</span> : null}
               <button type="button" onClick={() => { setSel(sel.filter((x) => x !== fid)); changed(); }}
                       className="ml-0.5 text-indigo-500 hover:text-red-600" aria-label="remove">×</button>
             </span>
           ))}
         </div>
-        <input value={find} list="cat-list" onChange={(e) => add(e.target.value)} placeholder="add a category: type to search…"
+        <input value={find} list="cat-list" onChange={(e) => add(e.target.value)} placeholder="add a subcategory or Business Category: type to search…"
                autoComplete="off" className={`${box} mt-2 block w-96`} />
         <datalist id="cat-list">
-          {cats.map((c) => <option key={c.final_id} value={`${c.name} · ${c.final_id}`} />)}
+          {cats.map((c) => <option key={c.id} value={catLabel(c)} />)}
         </datalist>
       </div>
 
@@ -96,7 +99,7 @@ export default function ProfileEditor({ keywordId, cats, initial }: {
       {pv && (
         <div className="rounded border border-slate-200 p-3 text-sm">
           <p>
-            <b>{pv.total.toLocaleString()}</b> Overture rows match ({pv.categories} categories after expanding):
+            <b>{pv.total.toLocaleString()}</b> Overture rows match ({pv.categories} subcategories after expanding):
             {" "}{pv.by_category.toLocaleString()} by category, {pv.by_name.toLocaleString()} by name word.
           </p>
           <ul className="mt-2 grid gap-x-4 text-slate-700 md:grid-cols-2">

@@ -47,7 +47,7 @@ export default async function CompanyProfile({ params }: { params: Promise<{ id:
   const supabase = await createClient(env!); // the layout already checked env and login
 
   const { data: b, error } = await supabase.from("businesses")
-    .select("*, final_categories(final_id, name, origin, google_primary, google_subcategory, overture_hierarchy), " +
+    .select("*, category_items(id, name, group_id, category_groups(id, name)), " +
             "locations(id, city, state, postcode, country), websites(website_status, website_http_status, website_checked_at, website_final_url, " +
             "email_checking_status, email_find_at, email_source_url, apollo_status)")
     .eq("id", id).maybeSingle();
@@ -77,7 +77,8 @@ export default async function CompanyProfile({ params }: { params: Promise<{ id:
 
   // merged away? show where it went
   const mergedInto = r.merged_into_id as number | null;
-  const cat = r.final_categories as Row | null;
+  // YOUR category list: Business Category › Subcategory (businesses.category_item_id)
+  const cat = r.category_items as { id: string; name: string; category_groups: { id: string; name: string } | null } | null;
   const loc = r.locations as Row | null;
   const web = r.websites as Row | null;
   const site = safeUrl(r.website_url as string);
@@ -89,7 +90,6 @@ export default async function CompanyProfile({ params }: { params: Promise<{ id:
   const emailSrc = new Map<string, string>();
   for (const s of sources.data ?? []) if (s.field === "email" && s.note && !emailSrc.has(s.value)) emailSrc.set(s.value, s.note);
   const conflicts = (sources.data ?? []).filter((s) => /conflict/i.test(s.note ?? ""));
-  const path = cat ? [cat.google_primary, cat.google_subcategory].filter(Boolean).join(" › ") || txt(cat.overture_hierarchy).replace(/_/g, " ") : "";
 
   return (
     <div className="space-y-4">
@@ -107,8 +107,11 @@ export default async function CompanyProfile({ params }: { params: Promise<{ id:
         <div className="min-w-0 flex-1">
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">{txt(r.name) || "(no name)"}</h1>
           <p className="mt-0.5 text-sm text-slate-500">
-            {cat ? <>{txt(cat.name)} <span className="text-slate-400">· {txt(cat.final_id)}</span></> : txt(r.google_category) || "no category"}
-            {path && <span className="text-slate-400"> · {path}</span>}
+            {cat ? <>
+              {cat.category_groups && <><Link href={`/companies?f=1&bl=0&grp=${cat.category_groups.id}`} className="hover:text-indigo-700 hover:underline">{cat.category_groups.name}</Link> <span className="text-slate-400">›</span> </>}
+              <Link href={`/companies?f=1&bl=0&grp=${cat.category_groups?.id ?? ""}&cat=${cat.id}`} className="font-medium text-slate-700 hover:text-indigo-700 hover:underline">{cat.name}</Link>
+              <span className="text-slate-400"> · {cat.id}</span>
+            </> : txt(r.google_category) || "no category"}
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
             <SourceBadge source={txt(r.source)} />
@@ -198,7 +201,8 @@ export default async function CompanyProfile({ params }: { params: Promise<{ id:
               <Field label="Company ID">#{id}</Field>
               <Field label="Phone (intl)">{txt(r.phone_e164)}</Field>
               <Field label="Other websites">{((r.other_websites as string[] | null) ?? []).length ? ((r.other_websites as string[]).map((u) => <div key={u}><Ext href={safeUrl(u)}>{u}</Ext></div>)) : ""}</Field>
-              <Field label="Category ID">{txt(r.final_category_id)}</Field>
+              <Field label="Category ID">{txt(r.category_item_id)}</Field>
+              <Field label="Old category ID">{txt(r.final_category_id)}</Field>
               <Field label="Overture category">{txt(r.overture_category)}</Field>
               <Field label="Google place key">{r.google_place_key ? <span className="font-mono text-xs">{txt(r.google_place_key)}</span> : ""}</Field>
               <Field label="Overture ID">{r.overture_id ? <span className="font-mono text-xs">{txt(r.overture_id)}</span> : ""}</Field>

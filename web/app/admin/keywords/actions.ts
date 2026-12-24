@@ -1,7 +1,8 @@
 "use server";
 
 // Keywords page actions. They run as the LOGGED-IN USER (publishable key + login cookie). Writing is only possible
-// through the admin-only database functions engine_keyword_id and engine_save_keyword_profile.
+// through the admin-only database functions engine_keyword_id and engine_save_keyword_profile_2 (YOUR category list:
+// C## = a whole Business Category, G#### / O#### = one subcategory; engine/sql/category_list_3.sql).
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { readPublicEnv } from "@/lib/env";
@@ -20,7 +21,7 @@ async function adminClient() {
 
 const cleanList = (xs: unknown, max: number) =>
   (Array.isArray(xs) ? xs : []).map((x) => String(x).trim()).filter(Boolean).slice(0, max);
-const cleanCats = (xs: unknown) => cleanList(xs, 200).filter((x) => /^[A-Z]\d{3,6}$/.test(x));
+const cleanCats = (xs: unknown) => cleanList(xs, 200).filter((x) => /^(C\d{2,3}|[GO]\d{4})$/.test(x));
 const cleanWords = (xs: unknown) => cleanList(xs, 30).map((x) => x.toLowerCase().slice(0, 40));
 
 export type Preview = {
@@ -31,8 +32,8 @@ export type Preview = {
 export async function previewProfile(cats: string[], words: string[], excl: string[]): Promise<{ preview?: Preview; error?: string }> {
   try {
     const supabase = await adminClient();
-    const { data, error } = await supabase.rpc("engine_keyword_preview",
-      { p_cats: cleanCats(cats), p_words: cleanWords(words), p_excl: cleanWords(excl) });
+    const { data, error } = await supabase.rpc("engine_keyword_preview_2",
+      { p_items: cleanCats(cats), p_words: cleanWords(words), p_excl: cleanWords(excl) });
     if (error) return { error: error.message };
     return { preview: data as Preview };
   } catch (e) {
@@ -46,8 +47,8 @@ export async function saveProfile(keywordId: number, cats: string[], words: stri
     const id = Number(keywordId);
     if (!Number.isInteger(id) || id <= 0) return { error: "bad keyword id" };
     const supabase = await adminClient();
-    const { data, error } = await supabase.rpc("engine_save_keyword_profile", {
-      p_keyword_id: id, p_cats: cleanCats(cats), p_words: cleanWords(words), p_excl: cleanWords(excl),
+    const { data, error } = await supabase.rpc("engine_save_keyword_profile_2", {
+      p_keyword_id: id, p_items: cleanCats(cats), p_words: cleanWords(words), p_excl: cleanWords(excl),
       p_note: String(note ?? "").slice(0, 500),
     });
     if (error) return { error: error.message };

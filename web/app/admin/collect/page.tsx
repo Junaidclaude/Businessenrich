@@ -51,8 +51,8 @@ export default async function CollectPage() {
         <div>
           <h1 className="text-2xl font-semibold">Collect</h1>
           <p className="text-sm text-slate-600">
-            Search Google Maps for new businesses: the keywords and places picked, most important first. Overture is
-            downloaded per place.
+            Search Google Maps for new businesses: the keywords and places picked, most important first. Keywords come
+            from your category list (Business Category › Subcategory › keyword). Overture is downloaded per place.
           </p>
         </div>
         <EngineBadge supabase={supabase} />
@@ -62,7 +62,7 @@ export default async function CollectPage() {
         <div className="rounded bg-red-50 p-3 text-sm text-red-700">
           Could not read from Supabase: {errors.join(" | ")}
           {errors.some((e) => /collect_|does not exist|schema cache/i.test(e)) &&
-            <> — have <code>engine/sql/collect_1.sql</code> and <code>collect_3.sql</code> been run?</>}
+            <> — have <code>engine/sql/collect_1.sql</code>, <code>collect_3.sql</code> and <code>collect_5.sql</code> been run?</>}
         </div>
       )}
 

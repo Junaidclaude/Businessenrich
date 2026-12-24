@@ -318,6 +318,10 @@ export default function CollectClient({
                           title={inherited ? "included by the tick above" : undefined} onChange={() => tickKw(n)} />
                         <span className={n.node_kind === "category" ? "font-semibold" : n.node_kind === "subcategory" ? "font-medium" : ""}>
                           {n.label}{n.paused && <span className="font-normal"> (paused)</span>}
+                          {n.node_kind !== "category" && n.source === "overture" &&
+                            <span className="ml-1.5 rounded bg-sky-50 px-1 text-[10px] font-normal text-sky-700" title="a subcategory added to your list from Overture">from Overture</span>}
+                          {n.node_kind === "category" && n.node_key === "old" &&
+                            <span className="ml-1.5 text-[11px] font-normal text-slate-400" title="keywords of the old category list that have no subcategory in your list">old list</span>}
                           {n.path && <span className="block text-[11px] font-normal text-slate-500">{n.path}</span>}
                         </span>
                       </label>

@@ -125,9 +125,11 @@ class Worker:
             if any(r["overture_status"] in ("pending", "running") for r in jl):
                 self.overture(job, jl, totals)
                 self.link_locations()
+                self.categories()
             jl = self.job_locations(jid)
             if any(r["google_status"] in ("pending", "running") for r in jl):
                 self.google(job, jl, totals)
+                self.categories()
             jl = self.job_locations(jid)
             done = sum(1 for r in jl if r["overture_status"] in ("done", "already_done", "skip")
                        and r["google_status"] in ("done", "already_done", "skip"))
@@ -243,6 +245,18 @@ class Worker:
                      f"   link locations FAILED (job continues): {C.redact((p.stdout + p.stderr)[-400:])}")
         except Exception as e:  # noqa: BLE001  (a missing link only hides counts; the load itself is fine)
             self.log(f"   link locations FAILED (job continues): {C.redact(str(e))}")
+
+    def categories(self):
+        """new / changed businesses get YOUR subcategory (category_switch.py --auto: only those rows are written)."""
+        try:
+            p = subprocess.run([sys.executable, "-u", os.path.join(C.ENGINE, "category_switch.py"), "--auto"],
+                               cwd=C.ENGINE, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=1800, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+            last = (p.stdout.strip().splitlines() or [""])[-1]
+            self.log(f"   {last}" if p.returncode == 0 else
+                     f"   category switch FAILED (job continues): {C.redact((p.stdout + p.stderr)[-400:])}")
+        except Exception as e:  # noqa: BLE001  (a missing category only hides the row from category filters)
+            self.log(f"   category switch FAILED (job continues): {C.redact(str(e))}")
 
     # ------------------------------------------------------------------------------------------ Google
     def google(self, job, jl, totals):

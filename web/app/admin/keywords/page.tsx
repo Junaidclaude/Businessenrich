@@ -10,6 +10,7 @@ type Row = {
   keyword_id: number; keyword: string; final_category_id: string | null; has_profile: boolean;
   google_done: number; google_covered: number; google_failed: number; last_done_at: string | null;
   google_rows: number; overture_rows: number;
+  category_item_id: string | null; subcategory: string | null; group_id: string | null; business_category: string | null;
 };
 
 export default async function AdminKeywords({ searchParams }: {
@@ -23,20 +24,25 @@ export default async function AdminKeywords({ searchParams }: {
   const used = one("used") !== "0";             // default: only keywords with work / data / a profile
   const page = Math.max(1, Number(one("page")) || 1);
   const err = one("error").slice(0, 300);
+  const grp = /^C\d{2,3}$/.test(one("grp")) ? one("grp") : "";
+  const groupsRes = await supabase.from("category_groups").select("id, name").order("sort");
+  const groups = (groupsRes.data ?? []) as { id: string; name: string }[];
 
   let query = supabase.from("keyword_summary")
-    .select("keyword_id, keyword, final_category_id, has_profile, google_done, google_covered, google_failed, last_done_at, google_rows, overture_rows",
+    .select("keyword_id, keyword, final_category_id, has_profile, google_done, google_covered, google_failed, last_done_at, google_rows, overture_rows, " +
+            "category_item_id, subcategory, group_id, business_category",
             { count: "exact" });
   if (q) query = query.ilike("keyword", `%${q}%`);
+  if (grp) query = query.eq("group_id", grp);
   if (used) query = query.or("google_done.gt.0,google_covered.gt.0,google_rows.gt.0,overture_rows.gt.0,has_profile.eq.true");
   const from = (page - 1) * PAGE;
   const res = await query.order("google_rows", { ascending: false }).order("overture_rows", { ascending: false })
     .order("keyword").range(from, from + PAGE - 1);
-  const rows = (res.data ?? []) as Row[];
+  const rows = (res.data ?? []) as unknown as Row[];
   const total = res.count ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE));
   const href = (o: Record<string, string | number>) =>
-    "/admin/keywords?" + new URLSearchParams({ q, used: used ? "1" : "0", page: "1", ...Object.fromEntries(Object.entries(o).map(([k, v]) => [k, String(v)])) });
+    "/admin/keywords?" + new URLSearchParams({ q, grp, used: used ? "1" : "0", page: "1", ...Object.fromEntries(Object.entries(o).map(([k, v]) => [k, String(v)])) });
   const box = "rounded border border-slate-300 bg-white px-2 py-1.5 text-sm";
 
   return (
@@ -44,8 +50,9 @@ export default async function AdminKeywords({ searchParams }: {
       <header>
         <h1 className="text-xl font-semibold">Keywords</h1>
         <p className="text-sm text-slate-600">
-          A keyword is what Google is searched for. Its <b>profile</b> (categories + name words) decides which Overture
-          rows also count for it. Keywords from the category file start with their own category (and everything under it).
+          A keyword is what Google is searched for. Each keyword belongs to one subcategory of your <Link href="/admin/category-list" className="text-blue-700 hover:underline">category list</Link>.
+          Its <b>profile</b> (subcategories + name words) decides which Overture rows also count for it; without a saved
+          profile it uses its own subcategory.
         </p>
       </header>
 
@@ -53,6 +60,12 @@ export default async function AdminKeywords({ searchParams }: {
         <form method="get" action="/admin/keywords" className="flex flex-wrap items-end gap-3">
           <label className="text-xs text-slate-500">Search
             <input name="q" defaultValue={q} placeholder="e.g. dental" className={`${box} mt-1 block w-56`} />
+          </label>
+          <label className="text-xs text-slate-500">Business Category
+            <select name="grp" defaultValue={grp} className={`${box} mt-1 block w-64`}>
+              <option value="">Any</option>
+              {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+            </select>
           </label>
           <label className="text-xs text-slate-500">Show
             <select name="used" defaultValue={used ? "1" : "0"} className={`${box} mt-1 block`}>
@@ -71,13 +84,14 @@ export default async function AdminKeywords({ searchParams }: {
       </div>
 
       {err && <div className="rounded bg-red-50 p-3 text-sm text-red-700">{err}</div>}
-      {res.error && <div className="rounded bg-red-50 p-3 text-sm text-red-700">Could not read from Supabase: {res.error.message}</div>}
+      {res.error && <div className="rounded bg-red-50 p-3 text-sm text-red-700">Could not read from Supabase: {res.error.message}
+        {/column|schema cache/i.test(res.error.message) && <> — has <code>engine/sql/category_list_3.sql</code> been run?</>}</div>}
 
       <div className="overflow-x-auto rounded-lg bg-white shadow-sm">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-left text-xs text-slate-500">
             <tr>
-              {["Keyword", "Category", "Profile", "Google: locations done", "covered", "failed", "Google rows", "Overture match", ""].map((h, i) => (
+              {["Keyword", "Subcategory (your list)", "Profile", "Google: locations done", "covered", "failed", "Google rows", "Overture match", ""].map((h, i) => (
                 <th key={i} className={`px-3 py-2 ${i >= 3 && i <= 7 ? "text-right" : ""}`}>{h}</th>
               ))}
             </tr>
@@ -86,7 +100,15 @@ export default async function AdminKeywords({ searchParams }: {
             {rows.map((r) => (
               <tr key={r.keyword_id} className="border-t border-slate-100">
                 <td className="px-3 py-1.5 font-medium">{r.keyword}</td>
-                <td className="px-3 py-1.5 text-xs text-slate-500">{r.final_category_id ?? "own keyword"}</td>
+                <td className="px-3 py-1.5 text-xs">
+                  {r.category_item_id
+                    ? <span title={`${r.business_category} › ${r.subcategory}`}>
+                        <span className="text-slate-800">{r.subcategory}</span> <span className="text-slate-400">{r.category_item_id}</span>
+                        <span className="block text-[11px] text-slate-500">{r.business_category}</span>
+                      </span>
+                    : <span className="text-slate-400" title={r.final_category_id ? `old category ${r.final_category_id}: nothing similar in your list` : ""}>
+                        {r.final_category_id ? `not in your list (old ${r.final_category_id})` : "own keyword"}</span>}
+                </td>
                 <td className="px-3 py-1.5 text-xs">
                   {r.has_profile ? <span className="rounded bg-green-100 px-1.5 py-0.5 text-green-800">saved</span>
                                  : <span className="text-slate-400">default</span>}

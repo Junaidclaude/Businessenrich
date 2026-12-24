@@ -37,16 +37,22 @@ export default async function Companies({ searchParams }: {
   const cols = chosenColumns(f.cols);
   const extra = columnSelect(cols);
 
-  const [listRes, kwRes, groupsRes, catRes, myListsRes] = await Promise.all([
+  const [listRes, kwRes, groupsRes, catRes, myListsRes, cgRes, subRes] = await Promise.all([
     order(realPeopleCount(applyFilters(supabase.from("businesses").select(selectFor(f) + (extra ? `, ${extra}` : ""), { count: "exact" }), f)), f)
       .range(from, from + f.size - 1),
     supabase.from("keyword_summary").select("keyword_id, keyword, google_rows, overture_rows")
       .or("google_rows.gt.0,overture_rows.gt.0").order("keyword").limit(500),
     supabase.rpc("engine_location_groups"),
-    f.cat ? supabase.from("final_categories").select("final_id, name").eq("final_id", f.cat).maybeSingle()
+    f.cat ? supabase.from("category_items").select("id, name, group_id").eq("id", f.cat).maybeSingle()
           : Promise.resolve({ data: null, error: null }),
     supabase.from("my_lists").select("id, name, items").eq("kind", "companies").order("updated_at", { ascending: false }),
+    supabase.from("category_groups").select("id, name").order("sort"),                      // YOUR Business Categories
+    f.grp ? supabase.from("category_items").select("id, name").eq("group_id", f.grp).order("sort").limit(1000)
+          : Promise.resolve({ data: null, error: null }),
   ]);
+  const catGroups = (cgRes.data ?? []) as { id: string; name: string }[];
+  const subs = (subRes.data ?? []) as { id: string; name: string }[];
+  const grpName = catGroups.find((g) => g.id === f.grp)?.name ?? f.grp;
   const myLists = (myListsRes.data ?? []) as { id: number; name: string; items: number }[];
   const current = f.list ? myLists.find((l) => String(l.id) === f.list) ?? { id: Number(f.list), name: `list #${f.list}`, items: 0 } : null;
   const rows = (listRes.data ?? []) as unknown as Row[];
@@ -56,7 +62,7 @@ export default async function Companies({ searchParams }: {
   const groups = (groupsRes.data ?? []) as { country: string; state: string; locations: number }[];
   const countries = [...new Set(groups.map((g) => g.country))].sort();
   const states = groups.filter((g) => !f.country || g.country === f.country).map((g) => g.state).sort();
-  const errors = [listRes.error?.message, kwRes.error?.message, groupsRes.error?.message].filter(Boolean);
+  const errors = [listRes.error?.message, kwRes.error?.message, groupsRes.error?.message, cgRes.error?.message].filter(Boolean);
   const kwName = keywords.find((k) => String(k.keyword_id) === f.kw)?.keyword ?? (f.kw ? `#${f.kw}` : "");
   const catName = (catRes.data as { name?: string } | null)?.name ?? f.cat;
 
@@ -65,7 +71,8 @@ export default async function Companies({ searchParams }: {
   if (current) chips.push({ label: `List: ${current.name}`, off: { list: "" } });
   if (f.q) chips.push({ label: `“${f.q}”`, off: { q: "" } });
   if (f.kw) chips.push({ label: `Keyword: ${kwName}`, off: { kw: "" } });
-  if (f.cat) chips.push({ label: `Category: ${catName}`, off: { cat: "" } });
+  if (f.grp) chips.push({ label: `Business Category: ${grpName}`, off: { grp: "", cat: "" } });
+  if (f.cat) chips.push({ label: `Subcategory: ${catName}`, off: { cat: "" } });
   if (f.country) chips.push({ label: f.country, off: { country: "", state: "" } });
   if (f.state) chips.push({ label: f.state, off: { state: "" } });
   if (f.suburb) chips.push({ label: `Suburb: ${f.suburb}`, off: { suburb: "" } });
@@ -105,10 +112,26 @@ export default async function Companies({ searchParams }: {
           {keywords.map((k) => <option key={k.keyword_id} value={k.keyword_id}>{k.keyword} ({(k.google_rows + k.overture_rows).toLocaleString()})</option>)}
         </select>
       </label>
-      <label className={lbl}>Category ID
-        <input name="cat" defaultValue={f.cat} placeholder="e.g. O0536" className={box} />
-        {f.cat && <span className="mt-1 block text-[11px] font-normal normal-case tracking-normal text-slate-500">{catName}</span>}
+      <label className={lbl}>Business Category
+        <select name="grp" defaultValue={f.grp} className={box}>
+          <option value="">Any</option>
+          {catGroups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+        </select>
       </label>
+      {f.grp ? (
+        <label className={lbl}>Subcategory
+          <select name="cat" defaultValue={f.cat} className={box}>
+            <option value="">Any in {grpName}</option>
+            {f.cat && !subs.some((s) => s.id === f.cat) && <option value={f.cat}>{catName} ({f.cat})</option>}
+            {subs.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        </label>
+      ) : (
+        <label className={lbl}>Subcategory ID
+          <input name="cat" defaultValue={f.cat} placeholder="e.g. G0001 (or pick a Business Category first)" className={box} />
+          {f.cat && <span className="mt-1 block text-[11px] font-normal normal-case tracking-normal text-slate-500">{catName}</span>}
+        </label>
+      )}
       <div className="grid grid-cols-2 gap-2">
         <label className={lbl}>Country
           <select name="country" defaultValue={f.country} className={box}>

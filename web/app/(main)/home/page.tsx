@@ -13,7 +13,7 @@ type Dash = {
   top_keywords: { keyword_id: number; keyword: string; google_rows: number; overture_rows: number }[];
 };
 type Rich = { id: number; name: string; suburb: string | null; state: string | null; source: string; rating: number | null;
-  review_count: number | null; google_category: string | null; final_categories: { name: string } | null; people: { count: number }[] };
+  review_count: number | null; google_category: string | null; category_items: { name: string } | null; people: { count: number }[] };
 
 const n = (x: number | null | undefined) => (x ?? 0).toLocaleString();
 
@@ -27,7 +27,7 @@ export default async function Home() {
     supabase.rpc("app_dashboard"),
     // the most complete profiles: companies with people found on their own website, most reviewed first
     supabase.from("businesses")
-      .select("id, name, suburb, state, source, rating, review_count, google_category, final_categories(name), people(count), pf:people!inner()")
+      .select("id, name, suburb, state, source, rating, review_count, google_category, category_items(name), people(count), pf:people!inner()")
       .is("merged_into_id", null)
       .eq("people.is_person", true).is("people.duplicate_of", null)      // only real people (P2)
       .eq("pf.is_person", true).is("pf.duplicate_of", null)
@@ -110,7 +110,7 @@ export default async function Home() {
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium text-slate-900">{r.name}</div>
                     <div className="truncate text-xs text-slate-500">
-                      {r.final_categories?.name ?? r.google_category ?? ""}{r.suburb ? ` · ${r.suburb}, ${r.state}` : ""}
+                      {r.category_items?.name ?? r.google_category ?? ""}{r.suburb ? ` · ${r.suburb}, ${r.state}` : ""}
                     </div>
                   </div>
                   <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">{r.people?.[0]?.count ?? 0} people</span>

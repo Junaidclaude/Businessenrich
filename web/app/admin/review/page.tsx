@@ -8,8 +8,8 @@ import { decideMerge } from "../manage-actions";
 export const dynamic = "force-dynamic";
 
 const B = "id, name, source, address, suburb, state, postcode, phone, email, website_url, domain, google_category, " +
-          "overture_category, latitude, longitude, merged_into_id, final_categories(name)";
-type Biz = Record<string, unknown> & { id: number; name: string; source: string; final_categories: { name: string } | null };
+          "overture_category, latitude, longitude, merged_into_id, category_items(name)";
+type Biz = Record<string, unknown> & { id: number; name: string; source: string; category_items: { name: string } | null };
 type M = {
   id: number; method: string; score: number | null; distance_m: number | null; status: string; decision: string;
   decision_note: string; note: string; created_at: string; decided_at: string | null;
@@ -27,7 +27,7 @@ type Q = any;
 
 const ROWS: [string, (b: Biz) => string][] = [
   ["Name", (b) => String(b.name ?? "")],
-  ["Category", (b) => b.final_categories?.name ?? String(b.google_category || b.overture_category || "")],
+  ["Category", (b) => b.category_items?.name ?? String(b.google_category || b.overture_category || "")],
   ["Address", (b) => String(b.address ?? "")],
   ["Suburb", (b) => [b.suburb, b.state, b.postcode].filter(Boolean).join(" ")],
   ["Phone", (b) => String(b.phone ?? "")],

@@ -107,3 +107,92 @@ export async function createCategory(parentKey: string, name: string, target: Pi
     return { ...(used.data as ApplyResult), final_id: id };
   });
 }
+
+// ================================================================================================================
+// NEW category list (category_items / category_groups; engine/sql/category_list_3.sql). The page uses these.
+// ================================================================================================================
+export type NGroup = { id: string; name: string };
+export type NItem = { id: string; name: string; group_id: string; source: string; kw: string[] };
+export type NGoogle = { google_category: string; text_key: string; businesses: number; no_category: number;
+                        item_id: string | null; items: number; chosen_item_id: string | null };
+export type NKeyword = { keyword_id: number; keyword: string; category_item_id: string | null; businesses: number; no_category: number };
+export type NTotals = { all: number; with_item: number; without: number };
+export type NData = { groups: NGroup[]; items: NItem[]; google: NGoogle[]; keywords: NKeyword[]; totals: NTotals };
+
+const itemId = (x: unknown) => { const s = String(x ?? "").trim().toUpperCase(); return /^[GO]\d{4}$/.test(s) ? s : null; };
+
+/** everything the Categories page needs (pages of 1,000 rows: the API sends at most 1,000 at a time) */
+export async function loadCategoryMap(): Promise<Res<NData>> {
+  return run(async (s) => {
+    const pages = async <T,>(table: string, select: string, order: string): Promise<T[]> => {
+      const all: T[] = [];
+      for (let from = 0; from < 50000; from += 1000) {
+        const r = await s.from(table).select(select).order(order).range(from, from + 999);
+        if (r.error) throw new Error(`${table}: ${r.error.message}`);
+        all.push(...((r.data ?? []) as T[]));
+        if ((r.data ?? []).length < 1000) break;
+      }
+      return all;
+    };
+    const biz = () => s.from("businesses").select("id", { count: "exact", head: true }).is("merged_into_id", null);
+    const [groups, items, kws, g, k, all, without] = await Promise.all([
+      pages<NGroup>("category_groups", "id, name", "sort"),
+      pages<Omit<NItem, "kw">>("category_items", "id, name, group_id, source", "sort"),
+      pages<{ item_id: string; keyword: string }>("category_keywords", "item_id, keyword", "id"),
+      s.from("google_category_items").select("*").order("businesses", { ascending: false }).limit(1000),
+      s.from("keyword_google_items").select("*").order("businesses", { ascending: false }).limit(1000),
+      biz(),
+      biz().is("category_item_id", null),
+    ]);
+    if (g.error) throw new Error(`google_category_items: ${g.error.message}`);
+    if (k.error) throw new Error(`keyword_google_items: ${k.error.message}`);
+    if (all.error || without.error) throw new Error(`businesses: ${(all.error ?? without.error)!.message}`);
+    const kwOf = new Map<string, string[]>();
+    for (const x of kws) (kwOf.get(x.item_id) ?? kwOf.set(x.item_id, []).get(x.item_id)!).push(x.keyword);
+    const a = all.count ?? 0, w = without.count ?? 0;
+    return {
+      groups,
+      items: items.map((i) => ({ ...i, kw: (kwOf.get(i.id) ?? []).filter((x) => x.toLowerCase() !== i.name.toLowerCase()) })),
+      google: (g.data ?? []) as NGoogle[],
+      keywords: (k.data ?? []) as NKeyword[],
+      totals: { all: a, with_item: a - w, without: w },
+    };
+  });
+}
+
+/** admin: this Google category text = subcategory `item` (businesses with this text change at once, logged) */
+export async function setGoogleItem(google: string, item: string): Promise<Res<{ changed: number }>> {
+  const g = String(google ?? "").trim().slice(0, 300);
+  const i = itemId(item);
+  if (!g || !i) return { error: "pick a subcategory first" };
+  return run(async (s) => {
+    const { data, error } = await s.rpc("set_google_category_item", { p_google: g, p_item: i });
+    if (error) throw new Error(`set_google_category_item: ${error.message}`);
+    return data as { changed: number };
+  });
+}
+
+/** admin: own search word -> subcategory (its Google businesses WITHOUT a subcategory get it, logged) */
+export async function setKeywordItem(keyword_id: number, item: string): Promise<Res<{ changed: number }>> {
+  const id = Number(keyword_id);
+  const i = itemId(item);
+  if (!Number.isInteger(id) || id <= 0 || !i) return { error: "pick a subcategory first" };
+  return run(async (s) => {
+    const { data, error } = await s.rpc("set_keyword_item", { p_keyword_id: id, p_item: i });
+    if (error) throw new Error(`set_keyword_item: ${error.message}`);
+    return data as { changed: number };
+  });
+}
+
+/** admin: a new subcategory inside a Business Category (it also gets itself as keyword), returns its id */
+export async function addItem(group: string, name: string): Promise<Res<{ id: string; existed: boolean }>> {
+  const g = String(group ?? "").trim().toUpperCase();
+  const text = String(name ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+  if (!/^C\d{2,3}$/.test(g)) return { error: "pick the Business Category first" };
+  if (text.length < 2) return { error: "type a name (at least 2 letters)" };
+  return run(async (s) => {
+    const { data, error } = await s.rpc("add_category_item", { p_group: g, p_name: text });
+    if (error) throw new Error(`add_category_item: ${error.message}`);
+    return data as { id: string; existed: boolean };
+  });
+}

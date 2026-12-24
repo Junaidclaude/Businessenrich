@@ -9,7 +9,8 @@ export const SORTS = { name: "Name A–Z", rating: "Rating", reviews: "Most revi
 export type CompanyFilters = {
   q: string;          // name or domain
   kw: string;         // keyword id
-  cat: string;        // final category id (G0001 / O0536)
+  grp: string;        // business category in YOUR list (C01 ...)
+  cat: string;        // subcategory in YOUR list (G0001 Google / O0001 from Overture) = businesses.category_item_id
   country: string;
   state: string;
   suburb: string;
@@ -38,7 +39,8 @@ export function parseCompanyFilters(sp: SP): CompanyFilters {
   return {
     q: clean(one(sp.q), 100),
     kw: /^\d{1,12}$/.test(one(sp.kw)) ? one(sp.kw) : "",
-    cat: /^[A-Z]\d{3,6}$/i.test(one(sp.cat)) ? one(sp.cat).toUpperCase() : "",
+    grp: /^C\d{2,3}$/i.test(one(sp.grp)) ? one(sp.grp).toUpperCase() : "",
+    cat: /^[GO]\d{4}$/i.test(one(sp.cat)) ? one(sp.cat).toUpperCase() : "",
     country: /^[A-Z]{2}$/i.test(one(sp.country)) ? one(sp.country).toUpperCase() : "",
     state: clean(one(sp.state), 60),
     suburb: clean(one(sp.suburb), 60),
@@ -59,7 +61,7 @@ export function parseCompanyFilters(sp: SP): CompanyFilters {
 export function companiesHref(f: CompanyFilters, change: Partial<CompanyFilters> = {}): string {
   const g = { ...f, ...change };
   const p = new URLSearchParams({ f: "1" });
-  for (const k of ["q", "kw", "cat", "country", "state", "suburb", "source", "enrich"] as const) if (g[k]) p.set(k, g[k]);
+  for (const k of ["q", "kw", "grp", "cat", "country", "state", "suburb", "source", "enrich"] as const) if (g[k]) p.set(k, g[k]);
   for (const k of ["email", "phone", "website", "people", "social"] as const) if (g[k]) p.set(k, "1");
   if (g.rating) p.set("rating", String(g.rating));
   p.set("bl", g.bl ? "1" : "0");

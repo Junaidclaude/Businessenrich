@@ -9,18 +9,20 @@ export type CompanyRow = {
   id: number; name: string; domain: string | null; website_url: string | null; phone: string | null;
   email: string | null; emails: string[] | null; suburb: string | null; state: string | null; country: string | null;
   source: string; rating: number | null; review_count: number | null; google_category: string | null;
-  final_categories: { name: string } | null; people: { count: number }[];
+  category_items: { id: string; name: string; group_id: string; category_groups: { name: string } | null } | null;
+  people: { count: number }[];
   social_profiles: { platform: string; url: string }[];
 };
 
 /** select list: embedded tables with !inner() are only there to filter (keyword, has people, has social). */
 export function selectFor(f: CompanyFilters) {
   let s = "id, name, domain, website_url, phone, email, emails, suburb, state, country, source, rating, review_count, " +
-          "google_category, final_categories(name), people(count), social_profiles(platform, url)";
+          "google_category, category_items(id, name, group_id, category_groups(name)), people(count), social_profiles(platform, url)";
   if (f.kw) s += ", bk:business_keywords!inner()";
   if (f.people) s += ", pf:people!inner()";
   if (f.social) s += ", sf:social_profiles!inner()";
   if (f.list) s += ", lc:list_companies!inner()";
+  if (f.grp) s += ", ci:category_items!inner()";
   return s;
 }
 
@@ -41,7 +43,8 @@ export function applyFilters(q: Query, f: CompanyFilters): Query {
   if (f.q) { const t = likeText(f.q); q = q.or(`name.ilike.*${t}*,domain.ilike.*${t}*`); }
   if (f.list) q = q.eq("lc.list_id", Number(f.list));
   if (f.kw) q = q.eq("bk.keyword_id", Number(f.kw)).eq("bk.is_current", true);
-  if (f.cat) q = q.eq("final_category_id", f.cat);
+  if (f.cat) q = q.eq("category_item_id", f.cat);              // YOUR category list (new)
+  if (f.grp) q = q.eq("ci.group_id", f.grp);
   if (f.country) q = q.eq("country", f.country);
   if (f.state) q = q.eq("state", f.state);
   if (f.suburb) q = q.ilike("suburb", `${likeText(f.suburb)}%`);

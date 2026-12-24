@@ -16,8 +16,12 @@ const trunc = (v: unknown, cls = "") => (v ? <div className={`truncate ${cls}`} 
 
 export const COLUMNS: Col[] = [
   // ---- shown by default
-  { key: "category", label: "Category", width: 180, def: true, group: "Business", // our category (Main › Sub › Category)
-    cell: (r) => trunc(r.final_categories?.name, "font-medium text-slate-700") },
+  { key: "category", label: "Category", width: 200, def: true, group: "Business", // YOUR list: Subcategory, Business Category under it
+    cell: (r) => r.category_items ? (
+      <div className="min-w-0" title={`${r.category_items.category_groups?.name ?? ""} › ${r.category_items.name}`}>
+        <div className="truncate font-medium text-slate-700">{r.category_items.name}</div>
+        <div className="truncate text-[11px] text-slate-400">{r.category_items.category_groups?.name}</div>
+      </div>) : dash },
   { key: "google_category", label: "Google category", width: 180, def: true, group: "Business", // what Google says
     cell: (r) => trunc(r.google_category, "text-slate-600") },
   { key: "location", label: "Location", width: 150, def: true, group: "Location", cell: (r) => <>
@@ -57,7 +61,8 @@ export const COLUMNS: Col[] = [
     } },
   { key: "e164", label: "Phone (intl)", width: 140, def: false, group: "Contact", select: "phone_e164", cell: (r) => t(r.phone_e164) },
   { key: "overture_category", label: "Overture category", width: 180, def: false, group: "Business", select: "overture_category", cell: (r) => trunc(r.overture_category) },
-  { key: "category_id", label: "Category ID", width: 100, def: false, group: "Business", select: "final_category_id", cell: (r) => t(r.final_category_id) },
+  { key: "category_id", label: "Category ID", width: 100, def: false, group: "Business", select: "category_item_id", cell: (r) => t(r.category_item_id) },
+  { key: "old_category_id", label: "Old category ID", width: 120, def: false, group: "Business", select: "final_category_id", cell: (r) => t(r.final_category_id) },
   { key: "business_status", label: "Business status", width: 130, def: false, group: "Google listing", select: "business_status", cell: (r) => t(r.business_status) },
   { key: "hours", label: "Hours", width: 220, def: false, group: "Google listing", select: "hours", cell: (r) => trunc(r.hours, "text-xs") },
   { key: "price", label: "Price level", width: 100, def: false, group: "Google listing", select: "price_level", cell: (r) => t(r.price_level) },

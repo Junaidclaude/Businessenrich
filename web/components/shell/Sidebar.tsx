@@ -17,6 +17,7 @@ const WORKSPACE: Item[] = [
 const ADMIN: Item[] = [
   { href: "/admin/collect", label: "Collect", icon: "grid" },
   { href: "/admin/keywords", label: "Keywords", icon: "tag" },
+  { href: "/admin/category-list", label: "Category list", icon: "list" },
   { href: "/admin/categories", label: "Categories", icon: "layers" },
   { href: "/admin/jobs", label: "Jobs", icon: "play" },
   { href: "/admin/review", label: "Review queue", icon: "merge" },
