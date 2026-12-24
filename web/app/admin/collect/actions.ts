@@ -194,3 +194,33 @@ export async function refreshCounts(): Promise<Res<{ seconds: number }>> {
     return { error: e instanceof Error ? e.message : String(e) };
   }
 }
+
+// ------------------------------------------------------------------------------------------------ one place, per keyword
+export type PlaceKw = {
+  keyword_id: number; keyword: string; google_status: string; google_done_at: string | null; listings: number | null;
+  kw_google_rows: number | null; covered_by_city: string | null; covered_km: number | null; google_error: string | null;
+};
+
+/** For one location: each ticked keyword's Google status there (done + date + found / covered by a nearby search /
+ *  not done). Nothing ticked = all keywords, then only the ones that were searched there (max 100 shown). */
+export async function loadPlaceKeywords(locId: number, kw: KwScope | null): Promise<Res<{ rows: PlaceKw[]; total: number; all: boolean }>> {
+  const id = Number(locId);
+  return asAdmin(async (s) => {
+    if (!Number.isInteger(id) || id <= 0) throw new Error("bad place");
+    const p = kwParams(kw);
+    const all = !p.p_cats && !p.p_subs && !p.p_ids;
+    let q = s.from("location_keyword_status")
+      .select("keyword_id, keyword, google_status, google_done_at, listings, kw_google_rows, covered_by_city, covered_km, google_error")
+      .eq("location_id", id);
+    let total = 0;
+    if (all) q = q.neq("google_status", "not done");
+    else {
+      const ks = must<{ keyword_id: number }[]>("collect_selected_keywords", await s.rpc("collect_selected_keywords", p));
+      total = ks.length;
+      if (!ks.length) return { rows: [], total: 0, all };
+      q = q.in("keyword_id", ks.slice(0, 100).map((k) => Number(k.keyword_id)));
+    }
+    const rows = must<PlaceKw[]>("location_keyword_status", await q.order("keyword").limit(100));
+    return { rows, total: all ? rows.length : total, all };
+  });
+}

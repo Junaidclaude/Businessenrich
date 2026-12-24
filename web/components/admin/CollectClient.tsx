@@ -1,10 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import {
-  loadFooter, loadKeywordChildren, loadKeywordTree, loadPlacePage, loadPlaceTree, refreshCounts, saveSelection,
-  searchKeywords, searchPlaces, setPriority,
+  loadFooter, loadKeywordChildren, loadKeywordTree, loadPlaceKeywords, loadPlacePage, loadPlaceTree, refreshCounts, saveSelection,
+  searchKeywords, searchPlaces, setPriority, type PlaceKw,
 } from "@/app/admin/collect/actions";
 import CollectRun from "@/components/admin/CollectRun";
 import {
@@ -56,6 +56,18 @@ export default function CollectClient({
   const [plBusy, setPlBusy] = useState(false);
   const [plQ, setPlQ] = useState("");
   const [plFound, setPlFound] = useState<PlaceNode[] | null>(null);
+
+  // one place opened: each ticked keyword's status there (reloaded when the keyword ticks change)
+  type PlKw = { rows: PlaceKw[]; total: number; all: boolean } | "loading" | { error: string };
+  const [plKw, setPlKw] = useState<Record<string, PlKw>>({});
+  useEffect(() => { setPlKw({}); }, [kwSig]);
+  async function togglePlKw(n: PlaceNode) {
+    const k = n.node_key;
+    if (plKw[k]) { setPlKw((m) => { const c = { ...m }; delete c[k]; return c; }); return; }
+    setPlKw((m) => ({ ...m, [k]: "loading" }));
+    const r = await loadPlaceKeywords(Number(k.replace(/^loc:/, "")), kwScope);
+    setPlKw((m) => (k in m ? { ...m, [k]: r.error ? { error: r.error } : r.data! } : m));
+  }
 
   const flag = (set: Set<string>, key: string, on: boolean) => { const n = new Set(set); if (on) n.add(key); else n.delete(key); return n; };
   const latest = useRef({ kw: 0, pl: 0, save: 0 });
@@ -364,13 +376,17 @@ export default function CollectClient({
                 }
                 const { n, depth, inherited } = row;
                 const label = placeLabel(n);
+                const det = plKw[n.node_key];
                 return (
-                  <tr key={n.node_key} className="hover:bg-slate-50">
+                  <Fragment key={n.node_key}>
+                  <tr className="hover:bg-slate-50">
                     <td className={td}>
                       <div className="flex items-center gap-1.5" style={{ paddingLeft: depth * 22 }}>
                         {n.has_children
                           ? <Caret open={plOpen.includes(n.node_key)} wait={plWait.has(n.node_key)} label={label} onClick={() => togglePl(n)} />
-                          : <span className="w-6 flex-none" />}
+                          : n.level === "location"
+                            ? <Caret open={!!det} wait={det === "loading"} label={`keywords of ${label}`} onClick={() => togglePlKw(n)} />
+                            : <span className="w-6 flex-none" />}
                         <label className="flex min-h-8 cursor-pointer items-center gap-2">
                           <input type="checkbox" className="h-4 w-4 flex-none accent-blue-700" checked={inherited || plTicked(n)} disabled={inherited}
                             title={inherited ? "included by the tick above" : undefined} onChange={() => tickPl(n)} />
@@ -381,12 +397,15 @@ export default function CollectClient({
                     <td className={td}>
                       {n.level === "location" && n.keywords === 1
                         ? <Chip s={n.done ? "done" : n.covered ? "covered" : n.failed ? "failed" : n.blocked ? "blocked" : "to do"} />
-                        : <Complete done={n.done} covered={n.covered} whole={n.pairs} />}
+                        : <Complete done={n.done} covered={n.covered} whole={n.pairs}
+                            unit={n.level === "location" ? "keywords" : undefined} />}
                     </td>
                     <td className={`${td} text-right tabular-nums text-slate-700`}>{fmt(n.todo)}</td>
                     <td className={td}><OvCell n={n} /></td>
                     <td className={`${td} text-right`}><BizCell o={n.overture_biz} g={n.google_biz} /></td>
                   </tr>
+                  {det && <PlaceKwRows det={det} indent={depth * 22 + 60} />}
+                  </Fragment>
                 );
               })}
               {plRows.length === 0 && <tr><td className={`${td} py-3 text-slate-600`} colSpan={5}>{plFound ? "No place matches." : "No places."}</td></tr>}
@@ -485,15 +504,51 @@ function Caret({ open, wait, label, onClick }: { open: boolean; wait: boolean; l
 }
 
 /** Complete = done + covered, as one bar (dark = done, light = covered) and one number. */
-function Complete({ done, covered, whole }: { done: number; covered: number; whole: number }) {
+function Complete({ done, covered, whole, unit }: { done: number; covered: number; whole: number; unit?: string }) {
   return (
-    <div className="flex items-center gap-2" title={`${fmt(done)} done (${pct(done, whole)}) · ${fmt(covered)} covered (${pct(covered, whole)}) · of ${fmt(whole)}`}>
+    <div className="flex items-center gap-2" title={`${fmt(done)} searched here (${pct(done, whole)}) · ${fmt(covered)} covered by a nearby search (${pct(covered, whole)}) · of ${fmt(whole)}${unit ? " " + unit : ""}`}>
       <div className="flex h-1.5 w-24 overflow-hidden rounded-full bg-slate-200">
         <div className="bg-blue-700 transition-[width] duration-300" style={{ width: barW(done, whole) }} />
         <div className="bg-blue-300 transition-[width] duration-300" style={{ width: barW(covered, whole) }} />
       </div>
-      <span className="tabular-nums text-slate-700">{pct(done + covered, whole)}</span>
+      <span className="tabular-nums text-slate-700">{unit ? `${fmt(done + covered)} of ${fmt(whole)} ${unit}` : pct(done + covered, whole)}</span>
     </div>
+  );
+}
+
+/** opened place: one line per ticked keyword (what Google search did there) */
+function PlaceKwRows({ det, indent }: { det: { rows: PlaceKw[]; total: number; all: boolean } | "loading" | { error: string }; indent: number }) {
+  const cell = "border-b border-slate-100 bg-slate-50/70 px-3 py-1.5 text-[12px]";
+  if (det === "loading") return <tr><td colSpan={5} className={cell}><span style={{ marginLeft: indent }} className="text-slate-500">loading…</span></td></tr>;
+  if ("error" in det) return <tr><td colSpan={5} className={cell}><span style={{ marginLeft: indent }} className="text-red-700">{det.error}</span></td></tr>;
+  if (!det.rows.length) {
+    return <tr><td colSpan={5} className={cell}><span style={{ marginLeft: indent }} className="text-slate-500">
+      {det.all ? "No keyword has been searched here yet (tick keywords to see each one)." : "No keyword ticked."}</span></td></tr>;
+  }
+  const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" }) : "");
+  return (
+    <>
+      {det.rows.map((r) => {
+        const s = r.google_status;
+        return (
+          <tr key={r.keyword_id}>
+            <td className={cell}><span style={{ marginLeft: indent }} className="text-slate-700">{r.keyword}</span></td>
+            <td className={cell} colSpan={2}>
+              {s === "done" ? <><Chip s="done" /> <span className="ml-1 text-slate-600">searched {day(r.google_done_at)} · Google showed {fmt(r.listings ?? 0)} place(s)</span></>
+                : s === "covered" ? <><Chip s="covered" /> <span className="ml-1 text-slate-600">no own search needed: the {r.covered_by_city ?? "nearby"} search{r.covered_km != null ? ` (${r.covered_km} km away)` : ""} covers it</span></>
+                : s === "failed" ? <><Chip s="failed" /> <span className="ml-1 text-red-700">{r.google_error}</span></>
+                : <><Chip s="to do" /> <span className="ml-1 text-slate-500">not searched here yet</span></>}
+            </td>
+            <td className={cell} colSpan={2}>
+              <span className="float-right text-slate-600">{s === "done" || s === "covered" ? `${fmt(r.kw_google_rows ?? 0)} business(es) in this place` : ""}</span>
+            </td>
+          </tr>
+        );
+      })}
+      {det.total > det.rows.length && (
+        <tr><td colSpan={5} className={cell}><span style={{ marginLeft: indent }} className="text-slate-500">showing {det.rows.length} of {fmt(det.total)} ticked keywords</span></td></tr>
+      )}
+    </>
   );
 }
 
