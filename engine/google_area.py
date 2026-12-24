@@ -49,6 +49,7 @@ import overture_collector as OC
 import merge_dryrun as MD
 import merge_apply as MA
 import import_google_file as IG
+import email_evidence as EE
 
 sys.path.insert(0, os.path.join(C.ROOT, "scripts"))
 import pilot_enrich as PE  # noqa: E402
@@ -129,9 +130,28 @@ def social_links(parser, page_url):
     return out
 
 
+_EVIDENCE_TABLE = None
+
+
+def evidence_table():
+    """True once engine/sql/email_check_3_2.sql made the email_evidence table (asked once per run)"""
+    global _EVIDENCE_TABLE
+    if _EVIDENCE_TABLE is None:
+        try:
+            import run_sql
+            with run_sql.connect() as pg:
+                _EVIDENCE_TABLE = bool(pg.execute("select to_regclass('public.email_evidence')").fetchone()[0])
+        except Exception:  # noqa: BLE001 - no table / no connection: the evidence is simply not saved
+            _EVIDENCE_TABLE = False
+    return _EVIDENCE_TABLE
+
+
 def visit_site(fetcher, website):
-    """Polite visit (pilot_enrich rules). Returns dict(status, pages, emails, people, socials, detail)."""
-    res = {"status": "", "pages": 0, "emails": [], "people": [], "socials": [], "detail": "", "final_url": website}
+    """Polite visit (pilot_enrich rules). Returns dict(status, pages, emails, people, socials, evidence, detail).
+    evidence = where each email was found (page, mailto / text / JSON-LD, page type, designer credit): from the
+    pages fetched here, nothing extra is fetched."""
+    res = {"status": "", "pages": 0, "emails": [], "people": [], "socials": [], "evidence": [], "detail": "",
+           "final_url": website}
     try:
         if not fetcher.allowed(website):
             res.update(status="blocked_robots", detail="robots.txt disallows our user-agent")
@@ -172,6 +192,10 @@ def visit_site(fetcher, website):
             v = IG.valid_email(e)                 # strict: real TLD, no image names, no glued text
             if v and v not in res["emails"] and "@2x" not in v:
                 res["emails"].append(v)
+        try:
+            res["evidence"] += EE.find_evidence(u, h)
+        except Exception:  # noqa: BLE001 - evidence is extra: a page it cannot read must not stop the visit
+            pass
         for person in PE.extract_people(pp, u):   # testimonial / review blocks are skipped inside
             key = re.sub(r"^(dr|prof|mr|ms|mrs|miss)\.?\s+", "", person["name"].lower())
             if key in seen_people:
@@ -662,6 +686,12 @@ def main():
             touched_locs.add(gv.get("location_id"))
         out[d["decision"]] += 1
         # socials, people, keyword link (for every result, also unchanged ones: upserts / de-duplicated)
+        # where each email was found: one row per email; checked_at = this visit (found_at keeps the first time)
+        ev = [dict(x, business_id=bid, source="website_crawl", checked_at=now())
+              for x in EE.summarise([e for e in (r["crawl"].get("evidence") or []) if e["email"] in (r["crawl"].get("emails") or [])])]
+        if ev and evidence_table():
+            db.upsert("email_evidence", ev, "business_id,email", "email_evidence")
+            out["email evidence rows"] += len(ev)
         socials = [dict(s, business_id=bid) for s in (r["crawl"].get("socials") or [])]
         if socials:
             db.rpc("loader_upsert_social_profiles", "social_profiles", {"rows": socials})

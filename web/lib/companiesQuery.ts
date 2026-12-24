@@ -12,6 +12,7 @@ export type CompanyRow = {
   category_items: { id: string; name: string; group_id: string; category_groups: { name: string } | null } | null;
   people: { count: number }[];
   social_profiles: { platform: string; url: string }[];
+  email_best?: { email: string; status: string; score: number } | null;   // from the email check (Email column)
 };
 
 /** select list: embedded tables with !inner() are only there to filter (keyword, has people, has social). */
@@ -23,6 +24,8 @@ export function selectFor(f: CompanyFilters) {
   if (f.social) s += ", sf:social_profiles!inner()";
   if (f.list) s += ", lc:list_companies!inner()";
   if (f.grp) s += ", ci:category_items!inner()";
+  if (f.es === "unchecked") s += ", eb:email_best()";             // has an email the check has not seen yet
+  else if (f.es) s += ", eb:email_best!inner()";                  // email check status filter
   return s;
 }
 
@@ -54,6 +57,9 @@ export function applyFilters(q: Query, f: CompanyFilters): Query {
   if (f.website) q = q.neq("website_url", "");
   if (f.rating) q = q.gte("rating", f.rating);
   if (f.enrich) q = q.eq("enrich_status", f.enrich);
+  if (f.es === "ok") q = q.in("eb.status", ["likely_good", "deliverable_unverified"]);
+  else if (f.es === "unchecked") q = q.neq("email", "").is("eb", null);
+  else if (f.es) q = q.eq("eb.status", f.es);                    // likely_good / deliverable_unverified / risky / unknown / invalid
   if (f.bl) q = q.or("is_business_like.eq.true,source.in.(google,both)"); // Google listings are businesses
   return q;
 }

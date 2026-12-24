@@ -42,7 +42,7 @@ export function RowCheck({ id, label }: { id: number; label: string }) {
   );
 }
 
-export default function ListBar({ kind, lists, total, query, back, current, addAction, removeAction }: {
+export default function ListBar({ kind, lists, total, query, back, current, addAction, removeAction, validateAction }: {
   kind: "companies" | "people";
   lists: { id: number; name: string; items: number }[];
   total: number;
@@ -51,6 +51,7 @@ export default function ListBar({ kind, lists, total, query, back, current, addA
   current?: { id: number; name: string } | null;  // set when the table is showing one list
   addAction: (fd: FormData) => Promise<void>;
   removeAction: (fd: FormData) => Promise<void>;
+  validateAction?: (fd: FormData) => Promise<void>;   // admins: check the emails of the ticked companies now
 }) {
   const [count, setCount] = useState(0);
   const [listId, setListId] = useState<string>(lists[0] ? String(lists[0].id) : "new");
@@ -92,6 +93,13 @@ export default function ListBar({ kind, lists, total, query, back, current, addA
               className={`${btn} border border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50`}>
         Add all {Math.min(total, 5000).toLocaleString()} results
       </button>
+      {validateAction && (
+        <button type="submit" formAction={validateAction} formNoValidate name="mode" value="selected" disabled={busy || count === 0}
+                title="check the emails of the ticked companies now (shows on Admin > Email check)"
+                className={`${btn} border border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-50`}>
+          ✓ Validate emails
+        </button>
+      )}
       {current && (
         <>
           <input type="hidden" name="list_id_current" value={current.id} />

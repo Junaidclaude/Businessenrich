@@ -13,6 +13,9 @@ never get the same job: engine_claim_job uses a row lock), runs it, and writes p
   Pause / Cancel are checked between locations (a running location finishes first).
 - Pause / Cancel (from the admin page) are checked between tiles, batches and steps. A paused job keeps its
   finished locations; Resume continues with the rest. Nothing is ever merged or deleted here.
+- The EMAIL CHECKER (email_validate.py --serve) starts with the worker in its own process: what Admin > Email check
+  asks for (a typed email, a list, chosen companies) runs within seconds, even while a Google job runs. It also checks
+  new emails every 5 minutes. Log: engine/state/email_checker.log. It stops when the worker stops.
 - Engine key only from engine/.env (never printed; blanked in every error text).
 - A log is written to engine/state/worker.log (git-ignored).
 """
@@ -60,6 +63,8 @@ class Worker:
         self.db = C.connect()                  # stops with a clear message if engine/.env is missing
         self.state, self.job_id, self.message = "idle", None, "started"
         self._alive = True
+        self._email_warned = False             # "email check tables missing" is logged once
+        self.email_proc, self._email_started = None, 0.0
         os.makedirs(C.STATE_DIR, exist_ok=True)
         self.logf = open(os.path.join(C.STATE_DIR, "worker.log"), "a", encoding="utf-8")
         self.beat()
@@ -122,14 +127,19 @@ class Worker:
             jl = self.job_locations(jid)
             self.log(f"   {len(jl)} location(s)")
             totals = {"rows_loaded": 0, "db_before": None, "db_after": None}
+            ran = False
             if any(r["overture_status"] in ("pending", "running") for r in jl):
                 self.overture(job, jl, totals)
                 self.link_locations()
                 self.categories()
+                ran = True
             jl = self.job_locations(jid)
             if any(r["google_status"] in ("pending", "running") for r in jl):
                 self.google(job, jl, totals)
                 self.categories()
+                ran = True
+            if ran and not self.email_checker_alive():
+                self.email_check()           # new / changed emails get their score (the email checker does it itself)
             jl = self.job_locations(jid)
             done = sum(1 for r in jl if r["overture_status"] in ("done", "already_done", "skip")
                        and r["google_status"] in ("done", "already_done", "skip"))
@@ -258,6 +268,66 @@ class Worker:
         except Exception as e:  # noqa: BLE001  (a missing category only hides the row from category filters)
             self.log(f"   category switch FAILED (job continues): {C.redact(str(e))}")
 
+    def email_check(self, run_id=None):
+        """email check (email_validate.py): --auto = only new / changed emails, after a job; --run = a check that an
+        admin requested on the website. Its own progress row shows on Admin > Email check."""
+        args = ["--run", str(run_id)] if run_id else ["--auto"]
+        try:
+            p = subprocess.run([sys.executable, "-u", os.path.join(C.ENGINE, "email_validate.py"), *args],
+                               cwd=C.ENGINE, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=4 * 3600, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+            last = (p.stdout.strip().splitlines() or [""])[-1]
+            self.log(f"   {last}" if p.returncode == 0 else
+                     f"   email check FAILED (nothing else affected): {C.redact((p.stdout + p.stderr)[-400:])}")
+        except Exception as e:  # noqa: BLE001  (an email check problem must not stop jobs)
+            self.log(f"   email check FAILED (nothing else affected): {C.redact(str(e))}")
+
+    def start_email_checker(self):
+        """email_validate.py --serve in its own process (at most one try every 5 minutes)"""
+        if time.time() - self._email_started < 300:
+            return
+        self._email_started = time.time()
+        try:
+            logf = open(os.path.join(C.STATE_DIR, "email_checker.log"), "a", encoding="utf-8")
+            self.email_proc = subprocess.Popen([sys.executable, "-u", os.path.join(C.ENGINE, "email_validate.py"), "--serve"],
+                                               cwd=C.ENGINE, stdout=logf, stderr=subprocess.STDOUT,
+                                               env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+            self.log(f"email checker started (process {self.email_proc.pid}; log engine/state/email_checker.log)")
+        except Exception as e:  # noqa: BLE001  (without it the worker still runs email checks itself)
+            self.email_proc = None
+            self.log(f"email checker could not start (the worker runs email checks itself): {C.redact(str(e))[:200]}")
+
+    def email_checker_alive(self):
+        return self.email_proc is not None and self.email_proc.poll() is None
+
+    def stop_email_checker(self):
+        if self.email_checker_alive():
+            self.email_proc.terminate()
+            try:
+                self.email_proc.wait(timeout=15)
+            except Exception:  # noqa: BLE001
+                self.email_proc.kill()
+            self.log("email checker stopped")
+
+    def email_requests(self):
+        """a check requested on the website (Admin > Email check) runs here; the website never runs it itself."""
+        try:
+            rows = self.db.call("GET", "/email_check_runs", "queued email check",
+                                params={"select": "id", "status": "eq.queued", "order": "id", "limit": "1"}).json()
+        except Exception as e:  # noqa: BLE001  (tables not created yet, or network trouble: try again next time)
+            if not self._email_warned:
+                self.log(f"email check queue not readable (engine/sql/email_check_1.sql not run yet?): {C.redact(str(e))[:200]}")
+                self._email_warned = True
+            return
+        if rows:
+            rid = rows[0]["id"]
+            self.state, self.message = "working", f"email check #{rid}"
+            self.log(f"EMAIL CHECK #{rid} (requested on the website)")
+            try:
+                self.email_check(rid)
+            finally:
+                self.state, self.message = "idle", "waiting for jobs"
+
     # ------------------------------------------------------------------------------------------ Google
     def google(self, job, jl, totals):
         jid = job["id"]
@@ -332,6 +402,8 @@ class Worker:
 
     def loop(self, once=False):
         self.log(f"worker '{self.name}' started ({VERSION}); polling for jobs. Ctrl+C to stop.")
+        if not once:
+            self.start_email_checker()
         for job in self.mine_running():
             self.log(f"resuming job {job['id']} (was running when this worker stopped)")
             self.run(job)
@@ -345,6 +417,10 @@ class Worker:
                 self.run(job)
                 continue
             self.reviews()
+            if not self.email_checker_alive():
+                self.start_email_checker()          # (again, if it stopped)
+            if not self.email_checker_alive():
+                self.email_requests()               # fallback: run a website check here
             if once:
                 self.log("queue empty - stopping (--once)")
                 return
@@ -355,6 +431,7 @@ class Worker:
             time.sleep(poll)
 
     def close(self):
+        self.stop_email_checker()
         self._alive = False
         self.state, self.job_id, self.message = "stopped", None, "worker stopped"
         try:

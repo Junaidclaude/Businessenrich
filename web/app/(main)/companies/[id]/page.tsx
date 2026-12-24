@@ -4,6 +4,10 @@ import { readPublicEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
 import { safeUrl } from "@/lib/companies";
 import { SENIORITY, SENIORITY_STYLE } from "@/lib/people";
+import {
+  MAILBOX_UNTESTED, MAILBOX_UNTESTED_HELP, PROVISIONAL, PROVISIONAL_HELP, STATUS_ICON, STATUS_STYLE, STATUS_TEXT, mailboxTested, mainReason,
+  reasonText,
+} from "@/lib/emailCheck";
 import { Avatar, SocialIcons, SourceBadge, Stars } from "@/components/companies/Bits";
 
 export const dynamic = "force-dynamic";
@@ -56,7 +60,7 @@ export default async function CompanyProfile({ params }: { params: Promise<{ id:
   const r = b as unknown as Row;
   const wid = r.website_id as number | null;
 
-  const [socials, people, kws, sources, merges] = await Promise.all([
+  const [socials, people, kws, sources, merges, checks] = await Promise.all([
     supabase.from("social_profiles").select("platform, kind, handle, url, source, source_url, found_at, seen_at")
       .or(wid ? `business_id.eq.${id},website_id.eq.${wid}` : `business_id.eq.${id}`).order("platform"),
     supabase.from("people").select("id, name, role, role_text, email, email_label, evidence_url, source, confidence, linkedin_url, found_at, last_seen_at, prefix, first_name, last_name, title, seniority, is_person, not_person_reason, duplicate_of")
@@ -67,6 +71,9 @@ export default async function CompanyProfile({ params }: { params: Promise<{ id:
       .eq("business_id", id).order("field").order("collected_at", { ascending: false }),
     supabase.from("business_merges").select("id, survivor_id, merged_id, method, score, distance_m, status, note, created_at")
       .or(`survivor_id.eq.${id},merged_id.eq.${id}`).order("created_at", { ascending: false }),
+    // email check results (engine/email_validate.py); no rows / no table yet = nothing shown
+    supabase.from("email_checks").select("raw_key, status, score, reasons, suggestion, shared_with, checked_at")
+      .eq("business_id", id).eq("is_current", true),
   ]);
   // real people first, most senior first; headings the crawler mistook for names are listed apart
   const rank = (x: string) => { const k = Object.keys(SENIORITY).indexOf(x); return k < 0 ? 99 : k; };
@@ -90,6 +97,10 @@ export default async function CompanyProfile({ params }: { params: Promise<{ id:
   const emailSrc = new Map<string, string>();
   for (const s of sources.data ?? []) if (s.field === "email" && s.note && !emailSrc.has(s.value)) emailSrc.set(s.value, s.note);
   const conflicts = (sources.data ?? []).filter((s) => /conflict/i.test(s.note ?? ""));
+  type EC = { raw_key: string; status: string; score: number; reasons: string[]; suggestion: string; shared_with: number; checked_at: string };
+  const checkOf = new Map<string, EC>();   // same key as the engine: spaces trimmed, lower case
+  for (const c of (checks.error ? [] : checks.data ?? []) as EC[]) checkOf.set(c.raw_key, c);
+  const emailKey = (e: string) => e.replace(/^ +| +$/g, "").toLowerCase();
 
   return (
     <div className="space-y-4">
@@ -138,6 +149,23 @@ export default async function CompanyProfile({ params }: { params: Promise<{ id:
                   <div key={e} className="flex flex-wrap items-baseline gap-x-2">
                     <a href={`mailto:${e}`} className="text-indigo-600 hover:underline">{e}</a>
                     {emailSrc.get(e) && <span className="text-xs text-slate-400">{emailSrc.get(e)}</span>}
+                    {(() => {
+                      const c = checkOf.get(emailKey(e));
+                      if (!c) return null;
+                      const main = mainReason(c.reasons, c.status);
+                      return (
+                        <div className="w-full text-xs" title={`${c.reasons.map(reasonText).join("\n")}\nchecked ${date(c.checked_at)}`}>
+                          <span className={`mr-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-semibold ring-1 ring-inset ${STATUS_STYLE[c.status] ?? STATUS_STYLE.unknown}`}>
+                            <span aria-hidden="true">{STATUS_ICON[c.status] ?? "?"}</span>{STATUS_TEXT[c.status] ?? c.status} · {c.score}
+                          </span>
+                          {c.status === "unknown" && <span className="mr-1 text-[10px] font-medium uppercase tracking-wide text-slate-400" title={PROVISIONAL_HELP}>{PROVISIONAL} score</span>}
+                          {(c.status === "likely_good" || c.status === "valid") && !mailboxTested(c.reasons) &&
+                            <span className="mr-1 text-slate-500" title={MAILBOX_UNTESTED_HELP}>{MAILBOX_UNTESTED} ·</span>}
+                          <span className="text-slate-500">{main ? reasonText(main) : ""}</span>
+                          {c.suggestion && <span className="ml-1 text-amber-700">typo? maybe {c.suggestion}</span>}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )) : ""}
               </Field>

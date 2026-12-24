@@ -13,20 +13,34 @@ export async function GET(request: Request) {
   if (c.error) return c.error;
   const sp = Object.fromEntries(new URL(request.url).searchParams);
   const f = parseCompanyFilters(sp);
-  const sel = selectFor(f) + ", address, postcode, other_phones, enrich_status, maps_url, final_category_id, category_item_id";
+  const sel = selectFor(f) + ", address, postcode, other_phones, enrich_status, maps_url, final_category_id, category_item_id, " +
+              "email_best(email, status, score)";
   const { rows, error } = await readAll<Row>((from, to) =>
     order(realPeopleCount(applyFilters(c.supabase.from("businesses").select(sel), f)), f).range(from, to));
   if (error) return new Response("export failed: " + error, { status: 500 });
 
+  // mailbox_tested: true only when a mailbox check said "accepted" for the best email (email_checks.smtp_result).
+  // Suppressed addresses (unsubscribed / complained, email_check_5.sql) are never exported: never used again.
+  const flagged = await readAll<{ business_id: number; email: string; raw_key: string; status: string; smtp_result: string }>((from, to) =>
+    c.supabase.from("email_checks").select("business_id, email, raw_key, status, smtp_result").eq("is_current", true)
+      .or("smtp_result.eq.accepted,status.eq.suppressed").order("id").range(from, to));
+  if (flagged.error) return new Response("export failed: " + flagged.error, { status: 500 });
+  const tested = new Set(flagged.rows.filter((x) => x.smtp_result === "accepted").map((x) => `${x.business_id} ${x.email}`));
+  const stop = new Set(flagged.rows.filter((x) => x.status === "suppressed").flatMap((x) => [x.email, x.raw_key]));
+  const usable = (e: string) => !stop.has(e) && !stop.has(e.trim().toLowerCase());
+
   const header = ["id", "name", "business_category", "subcategory", "subcategory_id", "old_category_id", "google_category", "phone", "other_phones", "emails",
+    "best_email", "email_status", "email_score", "mailbox_tested",
     "website", "domain", "address", "suburb", "state", "postcode", "country", "people", "facebook", "instagram",
     "linkedin", "x", "youtube", "rating", "reviews", "source", "website_visit", "maps_url"];
   const out = rows.map((r) => {
     const social = (p: string) => (r.social_profiles ?? []).find((s) => s.platform === p)?.url ?? "";
-    const emails = [...new Set([r.email, ...(r.emails ?? [])].filter(Boolean))];
+    const emails = [...new Set([r.email, ...(r.emails ?? [])].filter(Boolean))].filter((e) => usable(String(e)));
     const ci = r.category_items;
+    const eb = r.email_best && r.email_best.status !== "none" ? r.email_best : null;   // email check result
     return [r.id, r.name, ci?.category_groups?.name ?? "", ci?.name ?? "", r.category_item_id ?? "", r.final_category_id ?? "", r.google_category ?? "", r.phone ?? "",
-      r.other_phones ?? [], emails, r.website_url ?? "", r.domain ?? "", r.address ?? "", r.suburb ?? "", r.state ?? "",
+      r.other_phones ?? [], emails, eb && usable(eb.email) ? eb.email : "", eb?.status ?? "", eb ? eb.score : "",
+      eb ? String(tested.has(`${r.id} ${eb.email}`)) : "", r.website_url ?? "", r.domain ?? "", r.address ?? "", r.suburb ?? "", r.state ?? "",
       r.postcode ?? "", r.country ?? "", r.people?.[0]?.count ?? 0, social("facebook"), social("instagram"),
       social("linkedin"), social("x"), social("youtube"), r.rating ?? "", r.review_count ?? "", r.source,
       r.enrich_status ?? "", r.maps_url ?? ""];

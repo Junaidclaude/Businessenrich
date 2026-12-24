@@ -5,6 +5,7 @@ import {
   ENRICH, PAGE_SIZES, SORTS, SOURCES, companiesHref, parseCompanyFilters, safeUrl, type CompanyFilters,
 } from "@/lib/companies";
 import { applyFilters, order, realPeopleCount, selectFor, type CompanyRow as Row } from "@/lib/companiesQuery";
+import { EMAIL_FILTERS, type EmailFilter } from "@/lib/emailCheck";
 import { Avatar, SocialIcons, SourceBadge } from "@/components/companies/Bits";
 import FilterShell from "@/components/companies/FilterShell";
 import ColumnPicker from "@/components/companies/ColumnPicker";
@@ -12,6 +13,8 @@ import { COLUMNS, DEFAULT_COLS, chosenColumns, columnSelect } from "@/components
 import { Suspense } from "react";
 import ListBar, { RowCheck, SelectAll } from "@/components/lists/ListBar";
 import { addToList, removeFromList } from "@/app/(main)/lists/actions";
+import { validateCompanies } from "@/app/admin/emails/actions";
+import { isAdmin } from "@/lib/admin";
 
 export const dynamic = "force-dynamic";
 
@@ -37,7 +40,7 @@ export default async function Companies({ searchParams }: {
   const cols = chosenColumns(f.cols);
   const extra = columnSelect(cols);
 
-  const [listRes, kwRes, groupsRes, catRes, myListsRes, cgRes, subRes] = await Promise.all([
+  const [listRes, kwRes, groupsRes, catRes, myListsRes, cgRes, subRes, admin] = await Promise.all([
     order(realPeopleCount(applyFilters(supabase.from("businesses").select(selectFor(f) + (extra ? `, ${extra}` : ""), { count: "exact" }), f)), f)
       .range(from, from + f.size - 1),
     supabase.from("keyword_summary").select("keyword_id, keyword, google_rows, overture_rows")
@@ -49,6 +52,7 @@ export default async function Companies({ searchParams }: {
     supabase.from("category_groups").select("id, name").order("sort"),                      // YOUR Business Categories
     f.grp ? supabase.from("category_items").select("id, name").eq("group_id", f.grp).order("sort").limit(1000)
           : Promise.resolve({ data: null, error: null }),
+    isAdmin(supabase),
   ]);
   const catGroups = (cgRes.data ?? []) as { id: string; name: string }[];
   const subs = (subRes.data ?? []) as { id: string; name: string }[];
@@ -81,6 +85,7 @@ export default async function Companies({ searchParams }: {
     if (f[k]) chips.push({ label: l, off: { [k]: false } });
   if (f.rating) chips.push({ label: `Rating ≥ ${f.rating}`, off: { rating: 0 } });
   if (f.enrich) chips.push({ label: `Website visit: ${f.enrich}`, off: { enrich: "" } });
+  if (f.es) chips.push({ label: `Email check: ${EMAIL_FILTERS[f.es as EmailFilter]}`, off: { es: "" } });
 
   const box = "mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-normal normal-case tracking-normal text-slate-800 shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100";
   const lbl = "block text-[11px] font-bold uppercase tracking-wider text-slate-500";
@@ -163,6 +168,12 @@ export default async function Companies({ searchParams }: {
         {check("people", "People")}
         {check("social", "Social profile")}
       </div>
+      <label className={lbl}>Email check
+        <select name="es" defaultValue={f.es} className={box}>
+          <option value="">Any</option>
+          {(Object.keys(EMAIL_FILTERS) as EmailFilter[]).map((k) => <option key={k} value={k}>{EMAIL_FILTERS[k]}</option>)}
+        </select>
+      </label>
       <label className={lbl}>Google rating
         <select name="rating" defaultValue={f.rating ? String(f.rating) : ""} className={box}>
           <option value="">Any</option>
@@ -229,7 +240,7 @@ export default async function Companies({ searchParams }: {
 
       <ListBar kind="companies" lists={myLists} total={total} back={companiesHref(f)}
                query={companiesHref(f, { page: 1 }).split("?")[1] ?? ""} current={current}
-               addAction={addToList} removeAction={removeFromList} />
+               addAction={addToList} removeAction={removeFromList} validateAction={admin ? validateCompanies : undefined} />
 
       {/* the table scrolls inside this box: header row sticks to the top, Company column sticks to the left,
           and the left / right scrollbar is always visible under the rows (no page-wide sideways scrolling) */}
