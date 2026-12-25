@@ -11,8 +11,10 @@ of each business website, then one decision per Google result: UPDATE / ENRICH (
 --rescrape ignore the cache (used for the second run that checks for duplicates).
 
 Google part   = engine/maps_scraper_engine.py (COPY of maps_scraper_full.py; the original is never edited).
-               Search text: "<keyword> in <place> <STATE> <postcode>, Australia" at the location's point.
-               Results without coordinates, outside Australia or farther than --radius-km are DROPPED (counted).
+               Countries: Australia (AU) and New Zealand (NZ); one country per run (the location's country).
+               Search text: "<keyword> in <place> <STATE> <postcode>, Australia" at the location's point
+               (NZ: "<keyword> in <place> [<region>] <postcode>, New Zealand"; Google asked with gl=nz).
+               Results without coordinates, outside the country or farther than --radius-km are DROPPED (counted).
                If Google shows a captcha / block page the run STOPS (no tricks, no retry).
 Website visit = the polite fetcher of scripts/pilot_enrich.py: robots.txt for every page, >= 2 s between requests
                to one site, 15 s timeout, max 6 pages, honest User-Agent, SSL checks on, no browser, no login.
@@ -67,6 +69,52 @@ LISTING_FIELDS = ["google_category", "rating", "review_count", "hours", "busines
                   "price_level", "maps_url"]
 CONTACT_FIELDS = ["phone", "phone_e164", "website_url", "domain", "address", "suburb", "postcode"]
 
+# Countries Google can be searched in. One country per run (the worker runs one location at a time).
+NZ_BOX = (-47.6, -34.0, 166.0, 179.0)   # lat min, lat max, lng min, lng max (North, South and Stewart Island)
+COUNTRIES = {"AU": {"name": "Australia", "cc": "au", "dial": "61", "box": IG.AU_BOX},
+             "NZ": {"name": "New Zealand", "cc": "nz", "dial": "64", "box": NZ_BOX}}
+CTRY = dict(COUNTRIES["AU"], code="AU")  # the country of THIS run (set in main from the locations)
+NZ_TAIL_RE = re.compile(r"(?:^|,)\s*([^,]+?)\s+(\d{4})\s*$")   # '..., Nelson 7010' (no state in NZ addresses)
+# directory / booking sites given as a "website" on Google (NZ; the Australian ones are in overture_collector)
+DIRECTORY_SITES = ("yellow.co.nz", "finda.co.nz", "nzdirectory.co.nz", "localist.co.nz", "zenbu.co.nz",
+                   "neighbourly.co.nz", "trademe.co.nz", "nocowboys.co.nz", "builderscrack.co.nz",
+                   "healthpoint.co.nz", "menu.co.nz", "tripadvisor.co.nz", "google.co.nz", "airbnb.co.nz")
+
+
+def excluded_site(dom):
+    return OC.is_excluded(dom) or any(dom == x or dom.endswith("." + x) for x in DIRECTORY_SITES)
+
+
+def phone_store(raw):
+    """phone text -> E.164 for STORAGE in the run's country (toll-free numbers kept; the merge never matches them).
+    Australia: the old rules (import_google_file.phone_e164)."""
+    if CTRY["code"] == "AU":
+        return IG.phone_e164(raw)
+    s, cc = str(raw or "").strip(), CTRY["dial"]
+    d = re.sub(r"\D", "", s)
+    if not d:
+        return ""
+    if s.startswith("+"):
+        num = d
+    elif d.startswith("00"):
+        num = d[2:]
+    elif d.startswith(cc) and len(d) >= 10:
+        num = d
+    elif d.startswith("0"):
+        num = cc + d[1:]
+    else:
+        return ""
+    return "+" + num if re.fullmatch(r"[0-9]{8,15}", num) else ""
+
+
+def parse_addr(MS, addr):
+    """(suburb, state, postcode) of a Google address. NZ addresses have no state: '..., Nelson 7010, New Zealand'."""
+    if CTRY["code"] == "AU":
+        return MS.parse_address(addr)
+    a = re.sub(r",\s*(new zealand|aotearoa)\s*\.?\s*$", "", addr or "", flags=re.I).strip()
+    m = NZ_TAIL_RE.search(a)
+    return (m.group(1).strip(), "", m.group(2)) if m else ("", "", "")
+
 
 def now():
     return dt.datetime.now(dt.timezone.utc).isoformat()
@@ -82,7 +130,8 @@ NOT_PERSON = {"committee", "experience", "form", "bank", "board", "nomination", 
               "families", "wellbeing", "psychology", "counselling", "therapy", "book", "online", "appointment",
               "read", "more", "learn", "click", "here", "welcome", "region", "national", "state", "government",
               "department", "university", "college", "school", "limited", "ltd", "inc", "trust", "fund", "the",
-              "and", "of", "for", "new", "south", "wales", "street", "road", "level", "suite"}
+              "and", "of", "for", "new", "south", "wales", "street", "road", "level", "suite", "zealand",
+              "aotearoa"}
 
 
 def is_person(p):
@@ -96,14 +145,15 @@ def people_of(r):
 
 def _addr(v):
     v = re.sub(r"[^a-z0-9 ]+", " ", str(v or "").lower())
-    v = re.sub(r"\b(australia|act|nsw|vic|qld|sa|wa|tas|nt)\b|\b\d{4}\b", " ", v)
+    v = re.sub(r"\b(australia|new zealand|aotearoa|act|nsw|vic|qld|sa|wa|tas|nt)\b|\b\d{4}\b", " ", v)
     return " ".join(v.split())
 
 
 def same_val(f, a, b):
     """same value, ignoring formatting (phone formats, address with / without suburb + state + country)"""
     if f == "phone":
-        return IG.phone_e164(a) == IG.phone_e164(b) or MA.same(f, a, b)
+        pa = phone_store(a)
+        return bool(pa) and pa == phone_store(b) or MA.same(f, a, b)
     if f == "address":
         x, y = _addr(a), _addr(b)
         return x == y or (x and y and (x in y or y in x))
@@ -216,9 +266,15 @@ def visit_site(fetcher, website):
 
 # ============================================================================================== Google part
 def scrape_location(MS, driver, loc, keyword, radius_km, zoom, fetcher, site_cache, say):
-    query = f"{keyword} in {loc['city']} {loc['state']} {loc['postcode']}, Australia"
+    if CTRY["code"] == "AU":
+        query = f"{keyword} in {loc['city']} {loc['state']} {loc['postcode']}, Australia"
+    else:   # NZ: the region only when it is not the same as the place ('Nelson Nelson')
+        region = loc.get("state") or ""
+        place = loc["city"] if region.strip().lower() in ("", loc["city"].strip().lower()) else f"{loc['city']} {region}"
+        query = f"{keyword} in {place} {loc['postcode']}, {CTRY['name']}"
     say(f"  Google search: '{query}' at {loc['latitude']},{loc['longitude']} zoom {zoom}")
-    MS.CUR.update(country="Australia", cc="au")
+    MS.CUR.update(country=CTRY["name"], cc=CTRY["cc"])
+    box, outside = CTRY["box"], f"outside {CTRY['name']}"
     t0 = time.time()
     cards = MS.collect_cards(driver, keyword, loc["latitude"], loc["longitude"], query=query, zoom=zoom)
     results, dropped = [], Counter()
@@ -232,8 +288,8 @@ def scrape_location(MS, driver, loc, keyword, radius_km, zoom, fetcher, site_cac
             dropped["no coordinates"] += 1
             continue
         lat, lng = coords
-        if not (IG.AU_BOX[0] <= lat <= IG.AU_BOX[1] and IG.AU_BOX[2] <= lng <= IG.AU_BOX[3]):
-            dropped["outside Australia"] += 1
+        if not (box[0] <= lat <= box[1] and box[2] <= lng <= box[3]):
+            dropped[outside] += 1
             continue
         dist = OA.km_fast(loc["latitude"], loc["longitude"], lat, lng)
         if dist > radius_km:
@@ -245,12 +301,12 @@ def scrape_location(MS, driver, loc, keyword, radius_km, zoom, fetcher, site_cac
             raise MS.BlockedError("Google captcha / unusual-traffic page")
         addr = d.get("address", "")
         last = addr.rsplit(",", 1)[-1].strip().lower().rstrip(".") if addr else ""
-        if last in MS.ALL_COUNTRY_WORDS and last != "australia":      # address names another country
-            dropped["outside Australia"] += 1
+        if last in MS.ALL_COUNTRY_WORDS and last != CTRY["name"].lower():  # address names another country
+            dropped[outside] += 1
             continue
-        addr = MS.ensure_country(addr, "Australia")                    # same as the original scraper
+        addr = MS.ensure_country(addr, CTRY["name"])                   # same as the original scraper
         card = MS.parse_card(c)
-        suburb, st, pc = MS.parse_address(addr)
+        suburb, st, pc = parse_addr(MS, addr)
         site = d.get("website") or c.get("website") or ""
         results.append({
             "google_place_key": m.group(1).lower(), "name": name, "maps_url": key_url,
@@ -275,12 +331,12 @@ def scrape_location(MS, driver, loc, keyword, radius_km, zoom, fetcher, site_cac
     n_sites = 0
     for r in results:
         dom = OC.norm_domain(r["website_url"]) if r["website_url"] else ""
-        r["domain"] = "" if (not dom or OC.is_excluded(dom)) else dom
+        r["domain"] = "" if (not dom or excluded_site(dom)) else dom
         if not r["website_url"]:
             r["crawl"] = {"status": "no_website", "emails": [], "people": [], "socials": [], "pages": 0}
             continue
         home = MS.home_url(r["website_url"]) or r["website_url"]
-        if OC.is_excluded(dom) or any(h in home for h in SOCIAL_HOSTS):
+        if excluded_site(dom) or any(h in home for h in SOCIAL_HOSTS):
             r["crawl"] = {"status": "no_website", "emails": [], "people": [], "socials": [], "pages": 0,
                           "detail": "website is a social / directory page (not visited)"}
             continue
@@ -392,9 +448,9 @@ def google_values(r, locator):
     st = r["crawl"]["status"]
     return {
         "name": r["name"], "google_category": r["google_category"], "phone": r["phone"],
-        "phone_e164": IG.phone_e164(r["phone"]), "email": emails[0] if emails else "", "emails": emails,
+        "phone_e164": phone_store(r["phone"]), "email": emails[0] if emails else "", "emails": emails,
         "website_url": r["website_url"], "domain": r["domain"], "address": r["address"], "suburb": r["suburb"],
-        "state": r["state"], "postcode": r["postcode"], "country": "AU",
+        "state": r["state"], "postcode": r["postcode"], "country": CTRY["code"],
         "latitude": r["latitude"], "longitude": r["longitude"], "maps_url": r["maps_url"],
         "rating": r["rating"], "review_count": r["review_count"], "hours": r["hours"],
         "business_status": r["business_status"], "plus_code": r["plus_code"], "price_level": r["price_level"],
@@ -465,6 +521,14 @@ def main():
     for l in locs:
         if not l["overture_release"]:
             C.stop(f"location {l['location_id']} {l['city']} is not Overture done")
+    countries = sorted({l["country"] for l in locs})
+    if len(countries) != 1:
+        C.stop(f"one country per run, these locations are in {countries}: run them separately")
+    if countries[0] not in COUNTRIES:
+        C.stop(f"Google search is not set up for country {countries[0]} (only {', '.join(COUNTRIES)})")
+    CTRY.clear()
+    CTRY.update(COUNTRIES[countries[0]], code=countries[0])
+    say(f"country: {CTRY['name']} (Google gl={CTRY['cc']})")
     say("locations: " + "; ".join(f"#{l['location_id']} {l['city']} {l['state']} {l['postcode']}" for l in locs))
     size0 = C.db_size_mb(db)
     say(f"database size now {size0} MB (limit {C.SIZE_LIMIT_MB} MB)")
@@ -520,10 +584,11 @@ def main():
                 f'"{k}"' for k in part) + ")", "order": "id"}, "read existing Google rows"):
             b.pop("geog", None)
             existing[b["google_place_key"]] = b
-    au_locs = OA.get_all(db, "/locations", {"select": "id,state,city,postcode,latitude,longitude", "country": "eq.AU",
-                                            "order": "id"}, "read AU locations")
-    locator = OA.Locator(au_locs)
-    matcher = Matcher(db)
+    country_locs = OA.get_all(db, "/locations", {"select": "id,state,city,postcode,latitude,longitude",
+                                                 "country": f"eq.{CTRY['code']}", "order": "id"},
+                              f"read {CTRY['code']} locations")
+    locator = OA.Locator(country_locs)
+    matcher = Matcher(db, CTRY["code"])
     matcher.add_run_results([r for r in allr if r["google_place_key"] not in existing])
     decisions = []
     for r in allr:
