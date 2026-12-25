@@ -236,3 +236,17 @@ Design (mockup): https://claude.ai/artifact/GWdu5G3RW3ChdYNXAQu5q9 (do boards: C
 - Companies: "Google category" column ab default dikhta hai (Category ke bagal me); Category column sirf hamari category.
 - Backup: `engine/state/backup/businesses_category_before_category_4.csv` (2,955 rows), `columns_before_category_4.tsx.bak`,
   `google_area_before_category_4.py.bak`.
+
+### 10e. Do baar wale 4 naam ek kiye (2026-12-23, `category_7.sql`, live chala)
+
+- Keywords 2,969 vs categories 3,097 ka hisaab: 128 categories business nahi (park, river, school…) → keyword jaan-boojh
+  kar nahi; 3 keywords purane merged Google Mains par; 1 apna keyword (mental health). Aur 4 naam Google file me do baar
+  the (Florist, Legal services, Chauffeur service, Natural goods store) → sirf ek copy ka keyword tha.
+- Keyword wali copy rakhi (G1960, G1005, G0107, G1979); doosri copy ko `duplicate_of` (G1961, G1041, G0160, G2153).
+  73 Overture businesses rakhi copy par shift; `category_map` ke rows bhi. Wahi badlav
+  `data/categories/category_mapping_4.csv` me (`match_type duplicate`), taaki reload par wapas na aaye.
+- Naya trigger `businesses_category_keeper`: koi business copy ki id ke saath likha jaye (jaise agla Overture load) to
+  rakhi copy ki id mil jaati hai.
+- **Live result:** tree 13 Main / 187 Sub / 2,893 Category = 3,093; koi naam do baar nahi; har business category ka keyword.
+- Backup: `engine/state/backup/*_before_category_7.csv` (businesses 74, category_map 10, final_categories 8) aur
+  `category_mapping_4_before_category_7.csv`.
