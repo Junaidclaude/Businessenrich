@@ -2,6 +2,10 @@
 OPTIONAL mailbox check over SMTP (like Apollo / NeverBounce): ask the domain's mail server "would you take mail for
 this address?" and stop right there: no message is ever sent (no DATA command). Used by email_validate.py --level smtp.
 
+OFF BY DEFAULT (rules v4). It is a separate module for a future server / VPS with port 25 open. Switch it on with
+    EMAIL_SMTP_CHECK=on
+in engine/.env, then run python email_validate.py --apply --level smtp. Until then the mailbox check comes from the
+QuickEmailVerification API (email_qev.py), and this module is never used.
 Needs (else this level is skipped and the rest of the check still runs):
   * outgoing port 25 open. Most home internet blocks it (this PC: blocked); a small server / VPS usually has it.
   * an HONEST identity in engine/.env (a host name and an address of a domain you own):

@@ -20,13 +20,14 @@ export async function GET(request: Request) {
   if (error) return new Response("export failed: " + error, { status: 500 });
 
   // mailbox_tested: true only when a mailbox check said "accepted" for the best email (email_checks.smtp_result).
-  // Suppressed addresses (unsubscribed / complained, email_check_5.sql) are never exported: never used again.
-  const flagged = await readAll<{ business_id: number; email: string; raw_key: string; status: string; smtp_result: string }>((from, to) =>
-    c.supabase.from("email_checks").select("business_id, email, raw_key, status, smtp_result").eq("is_current", true)
-      .or("smtp_result.eq.accepted,status.eq.suppressed").order("id").range(from, to));
+  // Do-not-contact addresses (no-reply, unsubscribed, complaint, do-not-contact list, hard bounce: email_check_7.sql)
+  // are never exported: never send to them.
+  const flagged = await readAll<{ business_id: number; email: string; raw_key: string; do_not_contact: boolean; smtp_result: string }>((from, to) =>
+    c.supabase.from("email_checks").select("business_id, email, raw_key, do_not_contact, smtp_result").eq("is_current", true)
+      .or("smtp_result.eq.accepted,do_not_contact.eq.true").order("id").range(from, to));
   if (flagged.error) return new Response("export failed: " + flagged.error, { status: 500 });
   const tested = new Set(flagged.rows.filter((x) => x.smtp_result === "accepted").map((x) => `${x.business_id} ${x.email}`));
-  const stop = new Set(flagged.rows.filter((x) => x.status === "suppressed").flatMap((x) => [x.email, x.raw_key]));
+  const stop = new Set(flagged.rows.filter((x) => x.do_not_contact).flatMap((x) => [x.email, x.raw_key]));
   const usable = (e: string) => !stop.has(e) && !stop.has(e.trim().toLowerCase());
 
   const header = ["id", "name", "business_category", "subcategory", "subcategory_id", "old_category_id", "google_category", "phone", "other_phones", "emails",

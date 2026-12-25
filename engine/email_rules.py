@@ -26,11 +26,16 @@ Free mail (gmail, outlook...) of a company: at most 69 unless it was found on th
 Near-miss domain (rules v3): the domain is one edit away (a letter added, removed, changed, or two neighbours swapped)
     from the business's own website domain (near_site_domain) or from a big provider's domain (near_provider_domain:
     gmail, outlook, hotmail, yahoo, icloud, bigpond, optusnet): a fix is SUGGESTED and 25 points come off; not invalid.
-Events (engine/sql/email_check_5.sql, email_events): a hard bounce makes the address invalid (score 2); an unsubscribe
-    or a spam complaint makes it "suppressed" (score 0, never used again). Matched by address, on every business.
+Events (engine/sql/email_check_5.sql + 7, email_events): a hard bounce makes the address invalid (score 2); an
+    unsubscribe, a spam complaint or the do-not-contact list makes it "suppressed" (score 0, never used again).
+    Matched by address, on every business.
+DO NOT CONTACT (rules v4, status "suppressed", email_checks.do_not_contact = true): no-reply addresses (noreply@,
+    donotreply@ ...), unsubscribed, complaint, the do-not-contact list; a hard bounce is invalid AND do not contact.
+Parked / for-sale domain (rules v4): "risky" (score at most 49, reason parked_domain), never invalid.
 Hard fails (always "invalid"): not an email / file name / text glued to the end / template or placeholder / known
-third-party / no-reply / throw-away service / typo in the domain (a fix is SUGGESTED, the email is never changed) /
-domain does not exist (NXDOMAIN) / domain takes no mail (null MX, or no MX and no address) / parked domain.
+third-party / throw-away service / typo in the domain (a fix is SUGGESTED, the email is never changed) /
+domain does not exist (NXDOMAIN) / domain takes no mail (null MX, or no MX and no address) / mailbox rejected
+(mail server or the mailbox check API said it does not exist).
 No answer from DNS (timeout, server failure) is never a fail: status "unknown", asked again after 12 hours. A domain
     with no answer on 5 runs in a row over at least 14 days is "unreachable_domain": status risky (score at most 49),
     never invalid, and asked again only every 30 days (the streak is kept in email_domains.dns_fail_runs /
@@ -43,12 +48,15 @@ likely_good means: format, domain and mail server are fine (and it fits the busi
         email_checks.smtp_result) lifts the free-mail and typed caps, so such an address may become likely_good.
 ALGO_VERSION: raise it when the rules change, so the next run scores every email again.
 """
+import os
 import re
 import unicodedata
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, unquote, urlparse
 
-ALGO_VERSION = 3                              # 3: near-miss domains, website_old +5, email events
+ALGO_VERSION = 5                              # 5: big disposable list (lists/disposable_domains.txt), API disposable
+                                              # 4: parked = risky, no-reply = do not contact, mailbox check API
+                                              # 3: near-miss domains, website_old +5, email events
 GOOD_FROM, DELIVERABLE_FROM = 70, 50          # likely_good 70+, deliverable_unverified 50-69, risky below
 UNPUBLISHED_MAX = 69                          # typed / uploaded: at most "deliverable, not verified"
 FREE_OFF_SITE_MAX = 69                        # free mail not seen on the company's own website: the same
@@ -58,7 +66,9 @@ NEAR_PENALTY = 25                             # near_site_domain / near_provider
 # big providers: a domain one edit away from these (and not a free-mail domain itself) is probably a typo
 BIG_PROVIDERS = ("gmail.com", "outlook.com", "outlook.com.au", "hotmail.com", "hotmail.com.au", "yahoo.com", "yahoo.com.au",
                  "icloud.com", "bigpond.com", "bigpond.net.au", "bigpond.com.au", "optusnet.com.au")
-SUPPRESS_EVENTS = ("unsubscribed", "complaint")   # email_events that stop an address for good
+SUPPRESS_EVENTS = ("unsubscribed", "complaint", "do_not_contact")   # email_events that stop an address for good
+DNC_REASONS = SUPPRESS_EVENTS + ("no_reply",)                        # status suppressed = do not contact
+PARKED_MAX = 49                               # parked domain: at most risky
 
 # ------------------------------------------------------------------------------------------------ word lists
 FREE = set("""
@@ -85,6 +95,27 @@ tempinbox.com spambox.us mailpoof.com getairmail.com throwam.com temp-mail.io te
 1secmail.net emailfake.com fakemail.net tempr.email mailtemp.net
 armyspy.com cuvox.de dayrep.com einrot.com fleckens.hu gustr.com jourrapide.com rhyta.com superrito.com teleworm.us
 """.split())
+DISPOSABLE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lists", "disposable_domains.txt")
+
+
+def _load_disposable(path=DISPOSABLE_FILE):
+    """the big community list of throw-away domains (engine/disposable_update.py keeps it up to date); none = only
+    the domains written above"""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return {ln.strip().lower() for ln in fh if ln.strip() and not ln.startswith("#")}
+    except OSError:
+        return set()
+
+
+DISPOSABLE |= _load_disposable()
+
+
+def is_disposable(domain):
+    """the domain or one of its parent domains (mail.obcma.com -> obcma.com) is a throw-away service"""
+    parts = (domain or "").split(".")
+    return any(".".join(parts[i:]) in DISPOSABLE for i in range(len(parts) - 1))
+
 
 # template / example domains: any address on them is a placeholder
 PLACEHOLDER_DOMAINS = set("""
@@ -565,7 +596,8 @@ def analyse(raw, site, name, places=(), people=(), sources=(), evidence=()):
     if f.email in THIRD_PARTY_EMAILS or f.domain in THIRD_PARTY_DOMAINS or org_domain(f.domain) in THIRD_PARTY_DOMAINS:
         f.hard = "third_party_known"
         return f
-    if f.domain in DISPOSABLE:
+    # throw-away service; never the business's own website domain (a real business that happens to be on the list)
+    if is_disposable(f.domain) and not (site and org_domain(f.domain) == org_domain(site)):
         f.hard = "disposable"
         return f
     f.free = f.domain in FREE
@@ -691,7 +723,7 @@ def apply_sharing(pairs):
 QUALITY = {"uberall": ("official_listing", 8), "birdeye": ("official_listing", 8), "alltheplaces": ("official_listing", 8),
            "website": ("found_on_website", 5), "website_old": ("found_on_website", 5), "meta": ("facebook_page", 3)}
 SOURCE_REASON = {k: v[0] for k, v in QUALITY.items()}
-DNS_HARD = {"nxdomain": "domain_not_found", "null_mx": "null_mx", "no_mail": "no_mail_server", "parked": "parked_domain"}
+DNS_HARD = {"nxdomain": "domain_not_found", "null_mx": "null_mx", "no_mail": "no_mail_server"}   # parked: risky (v4)
 
 
 def score(f, dns=None, smtp="", business=True, published=True, events=()):
@@ -701,10 +733,13 @@ def score(f, dns=None, smtp="", business=True, published=True, events=()):
     events = the email_events of this address (sent / hard_bounce / soft_bounce / complaint / unsubscribed)."""
     extra = ["fixed_format"] if f.changed else []
     stop = [e for e in SUPPRESS_EVENTS if e in events]
-    if stop:                                     # unsubscribed / complained: never used again, nothing else counts
+    if stop:                                     # unsubscribed / complained / do-not-contact list: never used again
         return "suppressed", 0, stop + extra
+    if f.hard == "no_reply":                     # a no-reply address: nobody reads it, do not contact (not invalid)
+        return "suppressed", 0, ["no_reply"] + extra
     hard = f.hard or ("hard_bounce" if "hard_bounce" in events else "") or \
-        (DNS_HARD.get(dns["status"], "") if dns else "") or ("mailbox_not_found" if smtp == "rejected" else "")
+        (DNS_HARD.get(dns["status"], "") if dns else "") or ("mailbox_not_found" if smtp == "rejected" else "") or \
+        ("disposable" if smtp == "disposable" else "")     # the mailbox check API says: throw-away service
     if hard:
         return "invalid", (0 if f.hard else 2), [hard] + extra
     why = []
@@ -775,6 +810,8 @@ def score(f, dns=None, smtp="", business=True, published=True, events=()):
         pts += mx_pts; why.append("mx_ok")
     elif st == "no_mx":
         pts += a_pts; why.append("no_mx")                # only an A / AAAA address: a warning (RFC 5321 5.1)
+    elif st == "parked":
+        why.append("parked_domain")                      # parked / for sale: mail goes to a parking company -> risky
     else:
         if st == "unreachable":                          # no answer on 5 runs over 14+ days: risky, never invalid
             why.append("unreachable_domain")
@@ -794,12 +831,19 @@ def score(f, dns=None, smtp="", business=True, published=True, events=()):
     else:
         if st == "unreachable":
             pts = min(pts, DELIVERABLE_FROM - 1)
+        elif st == "parked":
+            pts = min(pts, PARKED_MAX)
         status = "likely_good" if pts >= GOOD_FROM else "deliverable_unverified" if pts >= DELIVERABLE_FROM else "risky"
     if not published and smtp != "accepted" and pts > UNPUBLISHED_MAX:   # a confirmed mailbox needs no source
         pts = UNPUBLISHED_MAX; why.append("unpublished")
         if status == "likely_good":
             status = "deliverable_unverified"
     return status, pts, why + extra
+
+
+def do_not_contact(status, reasons):
+    """never send to this address: suppressed (no-reply, unsubscribed, complaint, do-not-contact list) or a hard bounce"""
+    return status == "suppressed" or "hard_bounce" in (reasons or ())
 
 
 STATUS_RANK = {"likely_good": 4, "deliverable_unverified": 3, "unknown": 2, "risky": 1, "invalid": 0, "suppressed": -1}
@@ -818,9 +862,11 @@ REASON_TEXT = {
     "glued_text": "page text stuck to the end of the address (name@site.com.auImportant): fix suggested",
     "typo_domain": "typo in the domain: fix suggested, the email is not changed", "third_party_known": "known third-party address (font maker, web host, tool)",
     "disposable": "throw-away email service", "placeholder": "placeholder from a website template (example@, your@)",
-    "no_reply": "no-reply address", "domain_not_found": "domain does not exist",
+    "no_reply": "no-reply address: do not contact", "domain_not_found": "domain does not exist",
     "null_mx": "domain says it takes no email", "no_mail_server": "domain has no mail server",
-    "parked_domain": "parked / for-sale domain",
+    "parked_domain": "parked / for-sale domain: risky (mail goes to a parking company)",
+    "do_not_contact": "on the do-not-contact list: never email it",
+    "mailbox_api": "mailbox checked by the QuickEmailVerification API",
     "dns_broken": "the domain's DNS is broken (its name servers fail): mail cannot arrive until it is fixed", "mailbox_not_found": "mailbox does not exist (mail server said no)",
     "hard_bounce": "an email to it bounced hard (mailbox does not exist): never use it",
     "unsubscribed": "unsubscribed: never email it again", "complaint": "marked an email as spam: never email it again",
@@ -869,9 +915,9 @@ def explain(reasons):
     return "; ".join(REASON_TEXT.get(r, r) for r in reasons)
 
 
-HARD = ("bad_format", "file_name", "glued_text", "typo_domain", "third_party_known", "disposable", "placeholder", "no_reply",
-        "domain_not_found", "null_mx", "no_mail_server", "parked_domain", "mailbox_not_found", "hard_bounce")
-_WORST = ("unsubscribed", "complaint", "third_party_shared", "footer_credit", "near_site_domain", "near_provider_domain", "unreachable_domain", "free_not_on_site", "dns_broken", "no_mx", "shared_unrelated", "shared_other_domain", "random_looking", "other_domain",
+HARD = ("bad_format", "file_name", "glued_text", "typo_domain", "third_party_known", "disposable", "placeholder",
+        "domain_not_found", "null_mx", "no_mail_server", "mailbox_not_found", "hard_bounce")
+_WORST = ("do_not_contact", "unsubscribed", "complaint", "no_reply", "parked_domain", "third_party_shared", "footer_credit", "near_site_domain", "near_provider_domain", "unreachable_domain", "free_not_on_site", "dns_broken", "no_mx", "shared_unrelated", "shared_other_domain", "random_looking", "other_domain",
           "dns_failed", "dns_not_checked", "unpublished", "no_website", "free_email")
 
 
@@ -907,8 +953,8 @@ def main_reason(reasons, status="", business=True):
 STEPS = ("format", "spelling", "blocklist", "template", "domain", "mail_server", "mailbox", "looks_real", "business", "shared")
 STEP_STATES = ("pass", "warn", "fail", "unknown", "skip", "off", "wait")
 STEP_OF_HARD = {"bad_format": "format", "file_name": "format", "glued_text": "format", "typo_domain": "spelling", "third_party_known": "blocklist",
-                "disposable": "blocklist", "placeholder": "template", "no_reply": "template", "domain_not_found": "domain",
-                "parked_domain": "domain", "null_mx": "mail_server", "no_mail_server": "mail_server",
+                "disposable": "blocklist", "placeholder": "template", "domain_not_found": "domain",
+                "null_mx": "mail_server", "no_mail_server": "mail_server",
                 "mailbox_not_found": "mailbox", "hard_bounce": "mailbox"}
 _BIZ_PASS = {"domain_match", "name_match", "site_name_match", "free_name_match", "named_match"}
 _BIZ_WARN = {"name_partial", "free_name_partial", "other_domain", "no_website", "free_email"}
@@ -920,7 +966,7 @@ def steps(reasons, business=True):
     off (not tested) | wait (domain not looked up yet)"""
     reasons = list(reasons or ())
     r = set(reasons)
-    if reasons and reasons[0] in SUPPRESS_EVENTS:     # suppressed: nothing is checked any more
+    if reasons and reasons[0] in DNC_REASONS:         # suppressed (do not contact): nothing is checked any more
         return {s: "skip" for s in STEPS}
     at = STEP_OF_HARD.get(reasons[0], "") if reasons else ""
     out, reached = {}, True
@@ -940,10 +986,10 @@ def _step_state(s, r, business, hard_later):
     if s in ("format", "blocklist", "template"):
         return "pass"                                 # these fail only as a hard fail (handled in steps())
     if s == "domain":
-        return ("pass" if hard_later or r & {"mx_ok", "no_mx"} else "fail" if "dns_broken" in r
+        return ("warn" if "parked_domain" in r else "pass" if hard_later or r & {"mx_ok", "no_mx"} else "fail" if "dns_broken" in r
                 else "warn" if "unreachable_domain" in r else "unknown" if "dns_failed" in r else "wait")
     if s == "mail_server":
-        return ("pass" if hard_later or "mx_ok" in r else "warn" if "no_mx" in r else "skip" if "dns_broken" in r
+        return ("warn" if "parked_domain" in r else "pass" if hard_later or "mx_ok" in r else "warn" if "no_mx" in r else "skip" if "dns_broken" in r
                 else "unknown" if r & {"dns_failed", "unreachable_domain"} else "wait")
     if s == "mailbox":
         return "pass" if "mailbox_ok" in r else "warn" if "accept_all" in r else "unknown" if "smtp_unknown" in r else "off"

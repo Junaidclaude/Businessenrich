@@ -1,4 +1,4 @@
-// Email check: words and colours for the results the engine saves (engine/email_validate.py, rules v3).
+// Email check: words and colours for the results the engine saves (engine/email_validate.py, rules v4).
 // The reason codes, their words and the main-reason lists are the same as in engine/email_rules.py: change both
 // together (a test compares them). docs/email_check.md explains every status and rule.
 
@@ -13,20 +13,20 @@ export const EMAIL_FILTERS = {
   risky: "Risky",
   unknown: "Unknown (no DNS answer yet)",
   invalid: "Invalid",
-  suppressed: "Suppressed (unsubscribed / complained)",
+  suppressed: "Do not contact (no-reply, unsubscribed, do-not-contact list)",
   unchecked: "Not checked yet",
 } as const;
 export type EmailFilter = keyof typeof EMAIL_FILTERS;
 
 export const STATUS_TEXT: Record<string, string> = {
   likely_good: "Likely good", deliverable_unverified: "Deliverable, not verified", risky: "Risky", invalid: "Invalid",
-  unknown: "Unknown", suppressed: "Suppressed (never use)", none: "No email", pending: "Checking…",
+  unknown: "Unknown", suppressed: "Do not contact", none: "No email", pending: "Checking…",
   valid: "Valid (old rules)",   // typed emails checked before rules v2: check them again
 };
 /** short words for tight places (tiles, table cells) */
 export const STATUS_SHORT: Record<string, string> = {
   likely_good: "Likely good", deliverable_unverified: "Deliverable", risky: "Risky", invalid: "Invalid", unknown: "Unknown",
-  suppressed: "Suppressed", none: "No email", pending: "Checking…", valid: "Valid (old)",
+  suppressed: "Do not contact", none: "No email", pending: "Checking…", valid: "Valid (old)",
 };
 export const STATUS_HELP: Record<string, string> = {
   likely_good: "score 70+: format, domain and mail server are fine and it fits the business. The mailbox itself is not tested",
@@ -34,13 +34,14 @@ export const STATUS_HELP: Record<string, string> = {
   risky: "below 50: probably not this business's own address (someone else's, shared, random, or the domain never answers)",
   invalid: "do not use",
   unknown: "DNS gave no answer yet (timeout or server failure): asked again after 12 hours, never 'invalid'. Its score is provisional",
-  suppressed: "unsubscribed or marked an email as spam: never email it again (whatever the checks say)",
+  suppressed: "do not contact: a no-reply address, unsubscribed, marked an email as spam or on the do-not-contact list. Never email it (whatever the checks say)",
   valid: "checked with the old rules (before rules v2): check it again",
 };
 /** the honest note shown next to the results */
-export const MAILBOX_NOTE = "“Likely good” means format, domain and mail server are fine; the mailbox itself is not tested " +
-  "(no SMTP here), so no email is ever called “verified”. A free-mail address (Gmail, Outlook…) is likely good only " +
-  "when it was found on the company's own website, or when a verification service later confirms the mailbox.";
+export const MAILBOX_NOTE = "“Likely good” means format, domain and mail server are fine. The mailbox itself is tested only " +
+  "for the best emails, by the QuickEmailVerification API (at most 100 a day, the rest waits in a queue); those show " +
+  "“mail server confirmed the mailbox”. A free-mail address (Gmail, Outlook…) is likely good only when it was found on " +
+  "the company's own website, or when the mailbox check confirms it. A catch-all server (says yes to every address) keeps the limits.";
 /** badge colours (status colours are only used for status, always with the word and icon next to them) */
 export const STATUS_STYLE: Record<string, string> = {
   likely_good: "bg-emerald-50 text-emerald-700 ring-emerald-200",
@@ -66,16 +67,17 @@ export const REASON_TEXT: Record<string, string> = {
   third_party_known: "known third-party address (font maker, web host, tool)",
   disposable: "throw-away email service",
   placeholder: "placeholder from a website template (example@, your@)",
-  no_reply: "no-reply address",
+  no_reply: "no-reply address: do not contact",
   domain_not_found: "domain does not exist",
   null_mx: "domain says it takes no email",
   no_mail_server: "domain has no mail server",
-  parked_domain: "parked / for-sale domain",
+  parked_domain: "parked / for-sale domain: risky (mail goes to a parking company)",
   dns_broken: "the domain's DNS is broken (its name servers fail): mail cannot arrive until it is fixed",
   mailbox_not_found: "mailbox does not exist (mail server said no)",
   hard_bounce: "an email to it bounced hard (mailbox does not exist): never use it",
   // email events (never use again)
   unsubscribed: "unsubscribed: never email it again",
+  do_not_contact: "on the do-not-contact list: never email it",
   complaint: "marked an email as spam: never email it again",
   // business link
   domain_match: "same domain as the business website",
@@ -118,6 +120,7 @@ export const REASON_TEXT: Record<string, string> = {
   mailbox_ok: "mail server confirmed the mailbox",
   accept_all: "mail server says yes to every address",
   smtp_unknown: "mail server gave no clear answer",
+  mailbox_api: "mailbox checked by the QuickEmailVerification API",
   fixed_format: "cleaned (spaces, mailto:, dots removed)",
   mailbox_not_checked: "the domain takes mail, but this exact mailbox was not checked (port 25 is closed here): it may not exist",
   unpublished: "typed or uploaded, no source shows it: at most 'deliverable, not verified'",
@@ -131,7 +134,7 @@ export const REASON_TONE: Record<string, "good" | "bad" | "info"> = {
   domain_match: "good", name_match: "good", site_name_match: "good", name_partial: "good", free_name_match: "good",
   free_name_partial: "good", named_match: "good", official_listing: "good", found_on_website: "good",
   facebook_page: "good", two_sources: "good", person_match: "good", sources_agree: "good", all_sources_agree: "good",
-  contact_page: "good", structured_data: "good", branch_match: "good", mx_ok: "good", mailbox_ok: "good",
+  contact_page: "good", structured_data: "good", branch_match: "good", mx_ok: "good", mailbox_ok: "good", mailbox_api: "info",
   shared_owner: "info", chain: "info", mailbox_not_checked: "info", free_email: "info", no_website: "info",
   role: "info", dns_not_checked: "info", unpublished: "info", fixed_format: "info", smtp_unknown: "info",
   bad_format: "bad", file_name: "bad", glued_text: "bad", typo_domain: "bad", third_party_known: "bad",
@@ -139,14 +142,14 @@ export const REASON_TONE: Record<string, "good" | "bad" | "info"> = {
   no_mail_server: "bad", parked_domain: "bad", dns_broken: "bad", mailbox_not_found: "bad", other_domain: "bad",
   footer_credit: "bad", random_looking: "bad", third_party_shared: "bad", shared_unrelated: "bad",
   shared_other_domain: "bad", no_mx: "bad", dns_failed: "bad", unreachable_domain: "bad", accept_all: "bad",
-  free_not_on_site: "bad", hard_bounce: "bad", unsubscribed: "bad", complaint: "bad", near_site_domain: "bad",
+  free_not_on_site: "bad", hard_bounce: "bad", unsubscribed: "bad", complaint: "bad", do_not_contact: "bad", near_site_domain: "bad",
   near_provider_domain: "bad"
 };
 export const TONE_STYLE = { good: "bg-emerald-50 text-emerald-700", bad: "bg-red-50 text-red-700", info: "bg-slate-100 text-slate-600" };
 
 // the same lists as HARD / _WORST / _NEUTRAL / _GOOD in engine/email_rules.py
-export const HARD = ["bad_format", "file_name", "glued_text", "typo_domain", "third_party_known", "disposable", "placeholder", "no_reply", "domain_not_found", "null_mx", "no_mail_server", "parked_domain", "mailbox_not_found", "hard_bounce"];
-const WORST = ["unsubscribed", "complaint", "third_party_shared", "footer_credit", "near_site_domain", "near_provider_domain", "unreachable_domain", "free_not_on_site", "dns_broken", "no_mx", "shared_unrelated", "shared_other_domain", "random_looking", "other_domain", "dns_failed", "dns_not_checked", "unpublished", "no_website", "free_email"];
+export const HARD = ["bad_format", "file_name", "glued_text", "typo_domain", "third_party_known", "disposable", "placeholder", "domain_not_found", "null_mx", "no_mail_server", "mailbox_not_found", "hard_bounce"];
+const WORST = ["do_not_contact", "unsubscribed", "complaint", "no_reply", "parked_domain", "third_party_shared", "footer_credit", "near_site_domain", "near_provider_domain", "unreachable_domain", "free_not_on_site", "dns_broken", "no_mx", "shared_unrelated", "shared_other_domain", "random_looking", "other_domain", "dns_failed", "dns_not_checked", "unpublished", "no_website", "free_email"];
 const NEUTRAL = ["free_email", "no_website"];
 const GOOD = ["domain_match", "name_match", "site_name_match", "free_name_match", "named_match", "all_sources_agree", "official_listing", "sources_agree", "contact_page", "found_on_website", "name_partial", "free_name_partial", "person_match", "two_sources", "structured_data", "facebook_page", "branch_match", "mailbox_ok", "mx_ok"];
 

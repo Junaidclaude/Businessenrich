@@ -22,11 +22,21 @@ type Run = {
 };
 
 export default async function OverviewTab({ supabase, p, online }: { supabase: SupabaseClient; p: Progress | null; online: boolean }) {
-  const [runsRes, reasonRes, provRes] = await Promise.all([
+  // mailbox check API (engine/email_qev.py, email_check_7.sql): today's calls (UTC day) + queue + answers
+  const api = (f: (q: ReturnType<typeof apiQ>) => ReturnType<typeof apiQ>) => f(apiQ());
+  const apiQ = () => supabase.from("email_api_checks").select("email", { count: "exact", head: true });
+  const today = new Date().toISOString().slice(0, 10);
+  const [runsRes, reasonRes, provRes, useRes, qRes, vRes, iRes, uRes, caRes, dncRes] = await Promise.all([
     supabase.from("email_check_runs").select("*").order("id", { ascending: false }).limit(6),
     supabase.from("email_check_reason_counts").select("reason, status, emails"),
     supabase.from("email_check_provider_counts").select("provider, emails, likely_good, deliverable").order("emails", { ascending: false }).limit(8),
+    supabase.from("email_api_usage").select("calls, charged, credits_left, last_error").eq("day", today).maybeSingle(),
+    api((q) => q.eq("state", "queued")), api((q) => q.eq("result", "valid")), api((q) => q.eq("result", "invalid")),
+    api((q) => q.eq("result", "unknown")), api((q) => q.eq("accept_all", true)),
+    supabase.from("email_checks").select("id", { count: "exact", head: true }).eq("is_current", true).eq("do_not_contact", true),
   ]);
+  const use = (useRes.data ?? null) as { calls: number; charged: number; credits_left: number | null; last_error: string } | null;
+  const apiErr = [useRes, qRes, dncRes].find((r) => r.error)?.error?.message;
   const runs = (runsRes.data ?? []) as Run[];
   const act = runs.find((x) => x.status === "queued" || x.status === "running");
   const reasons = (reasonRes.data ?? []) as { reason: string; status: string; emails: number }[];
@@ -64,6 +74,29 @@ export default async function OverviewTab({ supabase, p, online }: { supabase: S
           {" "}{n(p?.domains_checked)} domains looked up{p?.domains_failed ? ` (${n(p.domains_failed)} gave no answer, asked again after 12 hours)` : ""}.
         </p>
         <p className="text-xs text-slate-500">{MAILBOX_NOTE}</p>
+      </section>
+
+      <section className={`${card} space-y-3 p-4`}>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-900">Mailbox check (QuickEmailVerification API)</h2>
+          <span className="text-xs text-slate-500">after the free checks, only likely good + deliverable emails · best first · 100 a day</span>
+        </div>
+        {apiErr ? <p className="text-xs text-red-700">Could not read: {apiErr}{/email_api|do_not_contact/i.test(apiErr) ? " (has engine/sql/email_check_7.sql been run?)" : ""}</p> : (
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+            <Kpi title="Calls today" value={use?.calls ?? 0} sub={`${use?.charged ?? 0} charged · UTC day`} />
+            <Kpi title="Credits left" value={use?.credits_left ?? 0} sub={use?.credits_left == null ? "not known yet" : "from the API"} />
+            <Kpi title="In the queue" value={qRes.count ?? 0} sub="wait for the next days" />
+            <Kpi title="Mailbox OK" status="likely_good" value={vRes.count ?? 0} sub={`${n(caRes.count ?? 0)} of them catch-all`} />
+            <Kpi title="Mailbox rejected" status="invalid" value={iRes.count ?? 0} sub="now invalid" />
+            <Kpi title="No clear answer" status="unknown" value={uRes.count ?? 0} sub="status kept, asked again in 7 days" />
+            <Kpi title="Do not contact" status="suppressed" value={dncRes.count ?? 0} sub="never exported" href={st("suppressed")} />
+          </div>
+        )}
+        {use?.last_error && <p className="text-xs text-red-700">Last API problem today: {use.last_error}</p>}
+        <p className="text-xs text-slate-500">
+          Off until <code>EMAIL_QEV_KEY</code> is in engine/.env. Answers are kept 180 days. Rejected = invalid; a catch-all
+          server keeps the score limits; no clear answer keeps the old status.
+        </p>
       </section>
 
       <div className="grid gap-4 lg:grid-cols-3">

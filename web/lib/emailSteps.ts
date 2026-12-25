@@ -20,15 +20,15 @@ export const STEPS: StepDef[] = [
     fail: ["typo_domain"], warn: ["near_site_domain", "near_provider_domain"] },
   { key: "blocklist", n: 3, label: "Blocklists", group: "gate", what: "not a throw-away service (mailinator) or a known tool / web-host address",
     fail: ["third_party_known", "disposable"], warn: [] },
-  { key: "template", n: 4, label: "Not a template", group: "gate", what: "not a website-template or no-reply address (example@, your@, noreply@)",
-    fail: ["placeholder", "no_reply"], warn: [] },
+  { key: "template", n: 4, label: "Not a template", group: "gate", what: "not a website-template address (example@, your@). A no-reply address (noreply@) is not invalid: it is marked “do not contact”",
+    fail: ["placeholder"], warn: [] },
   { key: "domain", n: 5, label: "Domain works", group: "gate",
-    what: "the domain exists and is not parked. No DNS answer is not a “no”: asked again after 12 hours; no answer on 5 runs over 14+ days = unreachable (risky)",
-    fail: ["domain_not_found", "parked_domain", "dns_broken"], warn: ["unreachable_domain"] },
+    what: "the domain exists. A parked / for-sale domain = a warning (risky, at most 49). No DNS answer is not a “no”: asked again after 12 hours; no answer on 5 runs over 14+ days = unreachable (risky)",
+    fail: ["domain_not_found", "dns_broken"], warn: ["unreachable_domain", "parked_domain"] },
   { key: "mail_server", n: 6, label: "Mail server", group: "gate",
     what: "the domain takes email: an MX record (only an A / AAAA address = a warning, mail may still arrive)",
-    fail: ["null_mx", "no_mail_server"], warn: ["no_mx"] },
-  { key: "mailbox", n: 7, label: "Mailbox", group: "gate", what: "the mail server knows this exact address (SMTP): off, port 25 is closed on this network. An email to it that bounced hard = failed",
+    fail: ["null_mx", "no_mail_server"], warn: ["no_mx", "parked_domain"] },
+  { key: "mailbox", n: 7, label: "Mailbox", group: "gate", what: "the mailbox exists: checked by the QuickEmailVerification API for the best emails (100 a day, the rest waits in a queue). Catch-all server = a warning. An email to it that bounced hard = failed",
     fail: ["mailbox_not_found", "hard_bounce"], warn: ["accept_all"] },
   { key: "looks_real", n: 8, label: "Looks real", group: "score", what: "not a random or auto-made address (xk7qz9@)",
     fail: [], warn: ["random_looking"] },
@@ -42,11 +42,11 @@ export const STEPS: StepDef[] = [
 
 const STEP_OF_HARD: Record<string, StepKey> = {
   bad_format: "format", file_name: "format", glued_text: "format", typo_domain: "spelling", third_party_known: "blocklist",
-  disposable: "blocklist", placeholder: "template", no_reply: "template", domain_not_found: "domain", parked_domain: "domain",
+  disposable: "blocklist", placeholder: "template", domain_not_found: "domain",
   null_mx: "mail_server", no_mail_server: "mail_server", mailbox_not_found: "mailbox", hard_bounce: "mailbox",
 };
-/** email events that stop an address for good (status suppressed): every step is "not reached" */
-export const SUPPRESS_EVENTS = ["unsubscribed", "complaint"];
+/** do not contact (status suppressed: no-reply, unsubscribed, complaint, do-not-contact list): every step is "not reached" */
+export const SUPPRESS_EVENTS = ["unsubscribed", "complaint", "do_not_contact", "no_reply"];
 const NEAR = ["near_site_domain", "near_provider_domain"];
 export const NEAR_PENALTY = 25;
 export const BIZ_PASS = ["domain_match", "name_match", "site_name_match", "free_name_match", "named_match"];
@@ -60,10 +60,10 @@ function state(s: StepKey, r: Set<string>, business: boolean, hardLater: boolean
     case "format": case "blocklist": case "template":
       return "pass";                     // these fail only as a hard fail (handled in stepStates)
     case "domain":
-      return hardLater || has("mx_ok", "no_mx") ? "pass" : has("dns_broken") ? "fail" : has("unreachable_domain") ? "warn"
+      return has("parked_domain") ? "warn" : hardLater || has("mx_ok", "no_mx") ? "pass" : has("dns_broken") ? "fail" : has("unreachable_domain") ? "warn"
         : has("dns_failed") ? "unknown" : "wait";
     case "mail_server":
-      return hardLater || has("mx_ok") ? "pass" : has("no_mx") ? "warn" : has("dns_broken") ? "skip"
+      return has("parked_domain") ? "warn" : hardLater || has("mx_ok") ? "pass" : has("no_mx") ? "warn" : has("dns_broken") ? "skip"
         : has("dns_failed", "unreachable_domain") ? "unknown" : "wait";
     case "mailbox":
       return has("mailbox_ok") ? "pass" : has("accept_all") ? "warn" : has("smtp_unknown") ? "unknown" : "off";
@@ -163,18 +163,19 @@ export function phaseOf(step: string | null | undefined, status: string): number
 }
 
 // ------------------------------------------------------------------------------------------------ how the score was made
-// The points of score() in engine/email_rules.py (rules v3), rebuilt from the reasons (a test checks that the lines
+// The points of score() in engine/email_rules.py (rules v4), rebuilt from the reasons (a test checks that the lines
 // add up to the saved score for every email in the database).
 export type ScoreLine = { label: string; pts: number | null; step?: StepKey; note?: string };
 /** old = checked with the old rules (before rules v2): the lines cannot be rebuilt, total = the saved score */
 export type ScoreBreakdown = { lines: ScoreLine[]; total: number; old?: boolean };
 
 /** hard fails found online (DNS, mail server, a hard bounce) score 2; the offline ones 0 */
-const DNS_HARD = ["domain_not_found", "parked_domain", "null_mx", "no_mail_server", "mailbox_not_found", "hard_bounce"];
+const DNS_HARD = ["domain_not_found", "null_mx", "no_mail_server", "mailbox_not_found", "hard_bounce"];
 export const GOOD_FROM = 70;            // likely good 70+
 export const DELIVERABLE_FROM = 50;     // deliverable, not verified 50–69; risky below
 export const UNPUBLISHED_MAX = 69;      // typed / uploaded and no source shows it
 export const FREE_OFF_SITE_MAX = 69;    // free mail not on the company's own website
+export const PARKED_MAX = 49;           // parked / for-sale domain: risky
 export const SCORE_BANDS = "likely good 70+, deliverable 50–69, risky below 50";
 
 /** rel = how the email's domain relates to the company website (email_checks.domain_rel): "other" changes one rule.
@@ -184,7 +185,7 @@ export function scoreBreakdown(reasons: string[] | null | undefined, business: b
   const r = new Set(list);
   const has = (k: string) => r.has(k);
   if (list.length && SUPPRESS_EVENTS.includes(list[0]))
-    return { lines: [{ label: list[0] === "complaint" ? "Marked an email as spam: never used again" : "Unsubscribed: never used again", pts: 0 }], total: 0 };
+    return { lines: [{ label: ({ complaint: "Marked an email as spam", no_reply: "No-reply address", do_not_contact: "On the do-not-contact list" } as Record<string, string>)[list[0]] ?? "Unsubscribed", pts: 0, note: "do not contact" }], total: 0 };
   const hardStep = list.length ? STEP_OF_HARD[list[0]] : undefined;
   if (hardStep) {
     const def = STEPS.find((s) => s.key === hardStep)!;
@@ -248,6 +249,7 @@ export function scoreBreakdown(reasons: string[] | null | undefined, business: b
   };
   if (has("free_not_on_site")) cap(FREE_OFF_SITE_MAX, `9. Free email not on the company's own website: at most ${FREE_OFF_SITE_MAX}`, "business");
   if (has("unreachable_domain")) cap(DELIVERABLE_FROM - 1, `5. No DNS answer on 5 runs over 14+ days: at most ${DELIVERABLE_FROM - 1} (risky)`, "domain");
+  if (has("parked_domain")) cap(PARKED_MAX, `5. Parked / for-sale domain: at most ${PARKED_MAX} (risky)`, "domain");
   if (has("unpublished")) cap(UNPUBLISHED_MAX, `Typed or uploaded, no source shows it: at most ${UNPUBLISHED_MAX}`);
   if (has("dns_failed") || has("dns_not_checked"))
     lines.push({ label: "5. No DNS answer yet: no points either way, “unknown” until it answers", pts: null, step: "domain" });

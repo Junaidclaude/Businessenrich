@@ -10,6 +10,7 @@ import {
 import { stopEmailCheck, stopVerifyJob } from "../actions";
 import { JobPill, OfflineNote, Pager, ReasonChip, StackBar, StatusBadge, btnGhost, card, n, one, pct, td, th, when } from "./ui";
 import { ScoreCell, StateLegend, StepDots, StepDotsHead, StepFunnel, Stepper } from "./steps";
+import ScoringGuide from "./ScoringGuide";
 
 // Admin > Email verifier > How it works: one check (a typed email, a list, chosen companies or a full check),
 // its stages live (in line → read → rules → domain lookup → mailbox → score → save), how many emails passed /
@@ -156,6 +157,8 @@ export default async function StepsTab({ supabase, sp, online }: { supabase: Sup
       {live && <div className="flex justify-end"><AutoRefresh seconds={3} /></div>}
       {live && !online && <OfflineNote />}
       {listErr.length > 0 && <div className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{listErr.join(" · ")}</div>}
+
+      <ScoringGuide />
 
       <div className="grid items-start gap-4 lg:grid-cols-[250px_minmax(0,1fr)]">
         {/* ---------------- recent checks ---------------- */}

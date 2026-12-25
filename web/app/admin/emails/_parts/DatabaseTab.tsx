@@ -140,7 +140,7 @@ export default async function DatabaseTab({ supabase, sp, online }: { supabase: 
           <Kpi title="Invalid" status="invalid" value={invalid} sub={pct(invalid, all)} href={dbHref(f, { es: "invalid", page: 1 })} active={f.es === "invalid"} />
           <Kpi title="Unknown" status="unknown" value={unknown} sub="no DNS answer yet" href={dbHref(f, { es: "unknown", page: 1 })} active={f.es === "unknown"} />
           <Kpi title="Not checked yet" status="none" value={unchecked} sub={pct(unchecked, all)} href={dbHref(f, { es: "unchecked", page: 1 })} active={f.es === "unchecked"} />
-          <Kpi title="Suppressed" status="suppressed" value={suppressed} sub="never use (unsubscribed)" href={dbHref(f, { es: "suppressed", page: 1 })} active={f.es === "suppressed"} />
+          <Kpi title="Do not contact" status="suppressed" value={suppressed} sub="no-reply, unsubscribed, DNC list" href={dbHref(f, { es: "suppressed", page: 1 })} active={f.es === "suppressed"} />
         </div>
         <StackBar total={all} parts={[{ key: "likely_good", value: good }, { key: "deliverable_unverified", value: deliverable }, { key: "risky", value: risky },
           { key: "invalid", value: invalid }, { key: "suppressed", value: suppressed }, { key: "unknown", value: unknown }, { key: "valid", value: old }, { key: "unchecked", value: unchecked }]} />
