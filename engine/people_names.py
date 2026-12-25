@@ -44,7 +44,22 @@ NOT_NAME = {
     "psychology", "counselling", "therapy", "book", "online", "appointment", "read", "more", "learn", "click",
     "here", "welcome", "region", "national", "government", "department", "university", "college", "school",
     "limited", "ltd", "inc", "trust", "fund", "the", "and", "of", "for", "with", "street", "road", "level", "suite",
+    # business types / services / page parts seen as "names" in website visits (2026-12: "Meihana Consulting",
+    # "Reiki Master", "Cancer Rehabilitation", "At Berry Physiotherapy", "Jobs Kiama")
+    "consulting", "consultancy", "consultants", "rehabilitation", "rehab", "cancer", "reiki", "master",
+    "physiotherapy", "chiropractic", "osteopathy", "podiatry", "dental", "dentistry", "pharmacy", "nutrition",
+    "hypnotherapy", "psychotherapy", "coaching", "training", "academy", "studio", "solutions", "wellness", "fitness",
+    "pilates", "yoga", "massage", "injury", "clinics", "centres", "healthcare", "jobs", "careers", "vacancies", "at",
+    "appointments", "bookings", "enquiries", "testimonials", "reviews", "blog", "events", "gallery", "resources",
+    "ndis", "disability", "collective", "hub", "company", "pty", "agency", "enterprises", "holdings", "zealand",
+    "aotearoa", "insurance", "legal", "accounting", "realty", "properties", "construction", "builders", "plumbing",
+    "electrical", "automotive", "salon", "cafe", "restaurant", "sleep",
 }
+# written AFTER a name ("Dr Alice Faulkner Dr", "Jane Smith PhD"): not part of the name. Only taken off while 2 words
+# stay; the short ones that are also surnames (Ma, Ba) only when written in capitals ("MA").
+TRAILING_TITLES = {"dr", "prof", "phd", "md", "mbbs", "mbchb", "bsc", "msc", "mba", "hons", "fracgp", "franzcp",
+                   "fracp", "fracs", "ranzcp", "maps", "faps", "mnzac", "nzac", "mnzps", "nzrp", "cpa", "esq", "jr", "sr"}
+TRAILING_CAPS_ONLY = {"ma", "ba", "jp", "rn"}
 
 # a title found next to a name is only used if it has one of these job words (else it's a tagline like "kind, calm")
 JOB_WORDS = re.compile(
@@ -91,6 +106,12 @@ def split_name(name):
             break
     if not toks:
         return " ".join(prefix), "", "", []
+    while len(toks) > 2:                                # titles written after the name
+        t = _clean_tok(toks[-1])
+        if t in TRAILING_TITLES or (t in TRAILING_CAPS_ONLY and toks[-1].strip(".,").isupper()):
+            toks = toks[:-1]
+        else:
+            break
     first, last = "", ""
     i = next((k for k, t in enumerate(toks) if _clean_tok(t) in PARTICLES and k < len(toks) - 1), None)
     if i is not None:

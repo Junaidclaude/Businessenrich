@@ -5,7 +5,8 @@ P2b: mark the same person found more than once at the SAME company (different sp
     python people_dedupe.py --apply    CSV backup, then set people.duplicate_of on the extra copies
 
 Rules: people_names.same_person (same company only). One row per group stays the main row, picked by:
-email > job title > known seniority > medium confidence > longest name > oldest id.
+a row the others already point to stays main; else email > job title > known seniority > medium confidence >
+most name words (titles after the name not counted) > shortest written name > oldest id.
 Nothing is deleted or merged: the copies are only marked, so the app can list them as "also written as".
 Run again any time: rows already marked are re-checked, and a mark is only added, never removed.
 """
@@ -42,8 +43,13 @@ def groups(rows):
 
 
 def main_row(g):
-    return max(g, key=lambda r: (bool(r["email"]), bool(r["title"]), r["seniority"] != "unknown",
-                                 r["confidence"] == "medium", len(r["name"]), -r["id"]))
+    """the row that stays: a row the others already point to stays main (a mark is never removed, so changing the
+    main would hide both); else email > title > seniority > confidence > most name words (titles written after the
+    name do not count) > shortest written name ("Dr A B" before "Dr A B Dr") > oldest id"""
+    pointed = {r["duplicate_of"] for r in g if r["duplicate_of"]}
+    return max(g, key=lambda r: (r["id"] in pointed, not r["duplicate_of"], bool(r["email"]), bool(r["title"]),
+                                 r["seniority"] != "unknown", r["confidence"] == "medium",
+                                 len(PN.split_name(r["name"])[3]), -len(r["name"]), -r["id"]))
 
 
 def main():

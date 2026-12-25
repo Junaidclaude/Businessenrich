@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 import common as C
 import load_to_supabase as L
 import overture_collector as OC
+import social_filter as SF
 
 TILES_DIR = OC.TILES_DIR
 OUT_DIR = os.path.join(C.ROOT, "data", "overture", "engine_output")
@@ -393,8 +394,8 @@ def run_country(db, job, country, locs, release, st, log, check_stop, set_progre
             fs.extend(L.field_source_rows(c, bid[c["id"]], None))
             seen = set()
             for u in c["socials"] or []:
-                s = L.social_row(u, bid[c["id"]])
-                if s and (s["platform"], s["handle"]) not in seen:
+                s = SF.fix_handle(L.social_row(u, bid[c["id"]]))
+                if s and not SF.junk_reason(s) and (s["platform"], s["handle"]) not in seen:   # social_filter.py
                     seen.add((s["platform"], s["handle"]))
                     soc.append(s)
         for i in range(0, len(fs), BATCH):

@@ -44,6 +44,7 @@ import time
 from collections import Counter, defaultdict
 
 import people_names as PN
+import social_filter as SF
 
 import common as C
 import overture_area as OA
@@ -63,8 +64,6 @@ BACKUP_DIR = os.path.join(C.ROOT, "data", "backups")
 SOCIAL_FETCH_NEVER = ("linkedin.com",)
 SOCIAL_HOSTS = ("facebook.com", "fb.com", "instagram.com", "linkedin.com", "twitter.com", "x.com", "youtube.com",
                 "youtu.be")
-SOCIAL_SKIP_HANDLES = {"sharer", "sharer.php", "share", "intent", "sharearticle", "home", "watch", "embed",
-                       "plugins", "tr", "dialog", "hashtag", "search", "login", "signup", "p", "reel", "explore"}
 LISTING_FIELDS = ["google_category", "rating", "review_count", "hours", "business_status", "plus_code",
                   "price_level", "maps_url"]
 CONTACT_FIELDS = ["phone", "phone_e164", "website_url", "domain", "address", "suburb", "postcode"]
@@ -140,7 +139,9 @@ def is_person(p):
 
 
 def people_of(r):
-    return [p for p in (r["crawl"].get("people") or []) if is_person(p)]
+    """people found on the website that are really people (headings / job titles / company names left out:
+    this file's word list and the person check of people_names.py)"""
+    return [p for p in (r["crawl"].get("people") or []) if is_person(p) and PN.parse(p["name"])["is_person"]]
 
 
 def _addr(v):
@@ -170,10 +171,10 @@ def social_links(parser, page_url):
         host = PE.urlparse(u).netloc.lower()
         if not any(host == h or host.endswith("." + h) for h in SOCIAL_HOSTS):
             continue
-        s = C.L.social_row(u, None)
+        s = SF.fix_handle(C.L.social_row(u, None))
         if not s or s["platform"] not in ("facebook", "instagram", "linkedin", "x", "youtube"):
             continue
-        if s["handle"] in SOCIAL_SKIP_HANDLES or len(s["handle"]) < 2:
+        if SF.junk_reason(s):              # builder / platform accounts, share / login / post / video links
             continue
         s.update(source="website_crawl", source_url=page_url)
         out.append(s)
@@ -757,29 +758,54 @@ def main():
         if ev and evidence_table():
             db.upsert("email_evidence", ev, "business_id,email", "email_evidence")
             out["email evidence rows"] += len(ev)
-        socials = [dict(s, business_id=bid) for s in (r["crawl"].get("socials") or [])]
-        if socials:
-            db.rpc("loader_upsert_social_profiles", "social_profiles", {"rows": socials})
-            out["socials sent"] += len(socials)
+        # social links: filtered again here (a cached scrape from before the filter may still hold junk)
+        crawl_socials = [s for s in (SF.fix_handle(x) for x in (r["crawl"].get("socials") or [])) if not SF.junk_reason(s)]
         people = people_of(r)
+        old_p = []
+        if people or any(s["platform"] == "linkedin" and s.get("kind") == "person" for s in crawl_socials):
+            old_p = OA.get_all(db, "/people", {"select": "id, name, first_name, last_name, linkedin_url, is_person, duplicate_of",
+                                               "business_id": f"eq.{bid}", "order": "id"}, "read people")
+        mains = [x for x in old_p if x.get("is_person", True) and not x.get("duplicate_of")]
+        new_p = []
         if people:
-            old_p = OA.get_all(db, "/people", {"select": "id, name, is_person, duplicate_of", "business_id": f"eq.{bid}",
-                                               "order": "id"}, "read people")
             have = {x["name"].lower() for x in old_p}
-            mains = [x for x in old_p if x.get("is_person", True) and not x.get("duplicate_of")]
 
             def copy_of(name):   # P2b: same person already saved under another spelling -> mark the new row as a copy
                 return next((x["id"] for x in mains if PN.same_person(name, x["name"])), None)
-            new_p = [{"business_id": bid, "name": p["name"], "role": p["role"] or "unknown",
-                      "role_text": p.get("snippet", "")[:300], "evidence_url": p["page_url"], "source": "website_crawl",
-                      "confidence": "medium" if p["role"] and p["role"] != "unknown" else "low",
-                      # P2: name parts, job title, seniority, person check (people_names.py; only from the page text)
-                      **PN.parse(p["name"], p["role"] or "unknown", p.get("snippet", "")[:300]), "name_parsed_at": now(),
-                      "duplicate_of": copy_of(p["name"])}
-                     for p in people if p["name"].lower() not in have]
-            if new_p:
-                db.call("POST", "/people", "insert people", body=new_p, prefer="return=minimal")
-                out["people added"] += len(new_p)
+            for p in people:
+                if p["name"].lower() in have:
+                    continue
+                row = {"business_id": bid, "name": p["name"], "role": p["role"] or "unknown",
+                       "role_text": p.get("snippet", "")[:300], "evidence_url": p["page_url"], "source": "website_crawl",
+                       "confidence": "medium" if p["role"] and p["role"] != "unknown" else "low",
+                       # P2: name parts, job title, seniority, person check (people_names.py; only from the page text)
+                       **PN.parse(p["name"], p["role"] or "unknown", p.get("snippet", "")[:300]), "name_parsed_at": now(),
+                       "duplicate_of": copy_of(p["name"]), "linkedin_url": None}
+                twin = next((x for x in new_p if PN.same_person(p["name"], x["name"])), None)
+                if twin is not None:   # the same person twice on this site ("Dr A B" / "Dr A B Dr"): keep one
+                    if twin["role"] == "unknown" and row["role"] != "unknown":
+                        new_p[new_p.index(twin)] = row
+                    continue
+                have.add(p["name"].lower())
+                new_p.append(row)
+        # a LinkedIn /in/ profile of someone named on the site belongs to that person, not to the business
+        socials = []
+        for s in crawl_socials:
+            who = SF.person_link(s, [x for x in new_p if not x["duplicate_of"]] + mains)
+            if who is None:
+                socials.append(dict(s, business_id=bid))
+            elif "id" not in who:                      # a person added in this run
+                who["linkedin_url"] = who["linkedin_url"] or s["url"]
+            elif not who.get("linkedin_url"):          # a person saved before: only an empty LinkedIn is filled
+                OA.patch(db, "people", {"id": f"eq.{who['id']}"}, {"linkedin_url": s["url"]}, "person LinkedIn")
+                who["linkedin_url"] = s["url"]
+                out["people LinkedIn filled"] += 1
+        if socials:
+            db.rpc("loader_upsert_social_profiles", "social_profiles", {"rows": socials})
+            out["socials sent"] += len(socials)
+        if new_p:
+            db.call("POST", "/people", "insert people", body=new_p, prefer="return=minimal")
+            out["people added"] += len(new_p)
         db.upsert("business_keywords", [{"business_id": bid, "keyword_id": kw_id, "distance_km": r["distance_km"],
                                          "position": r["position"], "match_via": "google_search"}],
                   "business_id,keyword_id", "business_keywords")
