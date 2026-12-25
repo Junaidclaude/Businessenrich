@@ -5,8 +5,8 @@ import { createClient } from "@/lib/supabase/server";
 import { safeUrl } from "@/lib/companies";
 import { SENIORITY, SENIORITY_STYLE } from "@/lib/people";
 import {
-  MAILBOX_UNTESTED, MAILBOX_UNTESTED_HELP, PROVISIONAL, PROVISIONAL_HELP, STATUS_ICON, STATUS_STYLE, STATUS_TEXT, mailboxTested, mainReason,
-  reasonText,
+  MAILBOX_UNTESTED, MAILBOX_UNTESTED_HELP, MATCH_HELP, MATCH_STYLE, MATCH_TEXT, PROVISIONAL, PROVISIONAL_HELP, STATUS_ICON, STATUS_STYLE,
+  STATUS_TEXT, mailboxTested, mainReason, reasonText,
 } from "@/lib/emailCheck";
 import { Avatar, SocialIcons, SourceBadge, Stars } from "@/components/companies/Bits";
 
@@ -72,7 +72,7 @@ export default async function CompanyProfile({ params }: { params: Promise<{ id:
     supabase.from("business_merges").select("id, survivor_id, merged_id, method, score, distance_m, status, note, created_at")
       .or(`survivor_id.eq.${id},merged_id.eq.${id}`).order("created_at", { ascending: false }),
     // email check results (engine/email_validate.py); no rows / no table yet = nothing shown
-    supabase.from("email_checks").select("raw_key, status, score, reasons, suggestion, shared_with, checked_at")
+    supabase.from("email_checks").select("raw_key, status, score, reasons, suggestion, shared_with, checked_at, business_match, match_score")
       .eq("business_id", id).eq("is_current", true),
   ]);
   // real people first, most senior first; headings the crawler mistook for names are listed apart
@@ -97,7 +97,10 @@ export default async function CompanyProfile({ params }: { params: Promise<{ id:
   const emailSrc = new Map<string, string>();
   for (const s of sources.data ?? []) if (s.field === "email" && s.note && !emailSrc.has(s.value)) emailSrc.set(s.value, s.note);
   const conflicts = (sources.data ?? []).filter((s) => /conflict/i.test(s.note ?? ""));
-  type EC = { raw_key: string; status: string; score: number; reasons: string[]; suggestion: string; shared_with: number; checked_at: string };
+  type EC = {
+    raw_key: string; status: string; score: number; reasons: string[]; suggestion: string; shared_with: number; checked_at: string;
+    business_match: string; match_score: number;     // rules v6: does the email fit this company ('' = invalid / do not contact)
+  };
   const checkOf = new Map<string, EC>();   // same key as the engine: spaces trimmed, lower case
   for (const c of (checks.error ? [] : checks.data ?? []) as EC[]) checkOf.set(c.raw_key, c);
   const emailKey = (e: string) => e.replace(/^ +| +$/g, "").toLowerCase();
@@ -158,6 +161,12 @@ export default async function CompanyProfile({ params }: { params: Promise<{ id:
                           <span className={`mr-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-semibold ring-1 ring-inset ${STATUS_STYLE[c.status] ?? STATUS_STYLE.unknown}`}>
                             <span aria-hidden="true">{STATUS_ICON[c.status] ?? "?"}</span>{STATUS_TEXT[c.status] ?? c.status} · {c.score}
                           </span>
+                          {c.business_match && (
+                            <span className={`mr-1 inline-flex items-center rounded-full px-1.5 py-0.5 font-medium ring-1 ring-inset ${MATCH_STYLE[c.business_match] ?? MATCH_STYLE.medium}`}
+                                  title={`${MATCH_HELP[c.business_match] ?? ""} (not part of the score)`}>
+                              {MATCH_TEXT[c.business_match] ?? c.business_match} · {c.match_score}
+                            </span>
+                          )}
                           {c.status === "unknown" && <span className="mr-1 text-[10px] font-medium uppercase tracking-wide text-slate-400" title={PROVISIONAL_HELP}>{PROVISIONAL} score</span>}
                           {(c.status === "likely_good" || c.status === "valid") && !mailboxTested(c.reasons) &&
                             <span className="mr-1 text-slate-500" title={MAILBOX_UNTESTED_HELP}>{MAILBOX_UNTESTED} ·</span>}

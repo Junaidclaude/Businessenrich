@@ -5,7 +5,7 @@ import {
   ENRICH, PAGE_SIZES, SORTS, SOURCES, companiesHref, parseCompanyFilters, safeUrl, type CompanyFilters,
 } from "@/lib/companies";
 import { applyFilters, order, realPeopleCount, selectFor, type CompanyRow as Row } from "@/lib/companiesQuery";
-import { EMAIL_FILTERS, type EmailFilter } from "@/lib/emailCheck";
+import { EMAIL_FILTERS, MATCH_FILTERS, type EmailFilter, type MatchFilter } from "@/lib/emailCheck";
 import { Avatar, SocialIcons, SourceBadge } from "@/components/companies/Bits";
 import FilterShell from "@/components/companies/FilterShell";
 import ColumnPicker from "@/components/companies/ColumnPicker";
@@ -86,6 +86,7 @@ export default async function Companies({ searchParams }: {
   if (f.rating) chips.push({ label: `Rating ≥ ${f.rating}`, off: { rating: 0 } });
   if (f.enrich) chips.push({ label: `Website visit: ${f.enrich}`, off: { enrich: "" } });
   if (f.es) chips.push({ label: `Email check: ${EMAIL_FILTERS[f.es as EmailFilter]}`, off: { es: "" } });
+  if (f.bm) chips.push({ label: `Business match: ${MATCH_FILTERS[f.bm as MatchFilter]}`, off: { bm: "" } });
 
   const box = "mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-normal normal-case tracking-normal text-slate-800 shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100";
   const lbl = "block text-[11px] font-bold uppercase tracking-wider text-slate-500";
@@ -172,6 +173,12 @@ export default async function Companies({ searchParams }: {
         <select name="es" defaultValue={f.es} className={box}>
           <option value="">Any</option>
           {(Object.keys(EMAIL_FILTERS) as EmailFilter[]).map((k) => <option key={k} value={k}>{EMAIL_FILTERS[k]}</option>)}
+        </select>
+      </label>
+      <label className={lbl}>Business match
+        <select name="bm" defaultValue={f.bm} className={box} title="does the company's best email fit the company (its domain, its name, a person from its site)">
+          <option value="">Any</option>
+          {(Object.keys(MATCH_FILTERS) as MatchFilter[]).map((k) => <option key={k} value={k}>{MATCH_FILTERS[k]}</option>)}
         </select>
       </label>
       <label className={lbl}>Google rating

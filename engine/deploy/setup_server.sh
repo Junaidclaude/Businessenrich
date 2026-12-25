@@ -45,8 +45,6 @@ if [ ! -f "$ENVF" ]; then
 SUPABASE_URL=
 SUPABASE_SERVICE_ROLE_KEY=
 SUPABASE_DB_URL=
-# mailbox check API (optional): QuickEmailVerification key
-EMAIL_QEV_KEY=
 # DNS servers for the mail server lookups
 EMAIL_DNS_SERVERS=1.1.1.1,8.8.8.8
 EOF

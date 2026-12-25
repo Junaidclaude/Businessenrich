@@ -2,7 +2,7 @@
 Update the list of THROW-AWAY (disposable / temp mail) email domains: engine/lists/disposable_domains.txt.
 
 Source: the curated, community-kept list github.com/disposable-email-domains/disposable-email-domains (CC0, public
-domain), the same kind of list Verifalia / Kickbox use. It has few false hits on real businesses (checked on our
+domain). It has few false hits on real businesses (checked on our
 16,701 emails: 3 hits, all temp-mail domains). The much bigger auto-made list (github.com/disposable/...) flags real
 domains (aapt.net.au, casinocanberra.com.au) and is NOT used.
 

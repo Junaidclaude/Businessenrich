@@ -6,15 +6,15 @@ import { RowCheck, SelectAll } from "@/components/lists/ListBar";
 import { applyFilters } from "@/lib/companiesQuery";
 import type { CompanyFilters } from "@/lib/companies";
 import { dbFilters, dbHref, dbSelect } from "@/lib/emailDb";
-import { EMAIL_FILTERS, JOB_SELECT, MAILBOX_NOTE, mailboxTested, mainReason, type EmailFilter, type VerifyJob } from "@/lib/emailCheck";
+import { EMAIL_FILTERS, JOB_SELECT, MAILBOX_NOTE, MATCH_FILTERS, mailboxTested, mainReason, type EmailFilter, type MatchFilter, type VerifyJob } from "@/lib/emailCheck";
 import { stopVerifyJob, validateCompanies } from "../actions";
-import { ScoreCell } from "./steps";
+import { MatchCell, ScoreCell } from "./steps";
 import { Bar, JobPill, Kpi, OfflineNote, Pager, ReasonChip, StackBar, StatusBadge, card, label, n, pct, td, th, when } from "./ui";
 
 type SP = Record<string, string | string[] | undefined>;
 type Row = {
   id: number; name: string; domain: string | null; email: string | null; emails: string[] | null;
-  eb: { email: string; status: string; score: number; checked_at: string; emails: number } | null;
+  eb: { email: string; status: string; score: number; checked_at: string; emails: number; business_match: string | null; match_score: number | null } | null;
 };
 const PAGE = 25;
 const sel = "w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-800 shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100";
@@ -26,10 +26,12 @@ export default async function DatabaseTab({ supabase, sp, online }: { supabase: 
   const count = (es: string) =>
     applyFilters(supabase.from("businesses").select(dbSelect(withEs(es), true), { count: "exact", head: true }), withEs(es));
 
-  const [rowsRes, allRes, gRes, dRes, rRes, iRes, kRes, uRes, sRes, kwRes, cgRes, subRes, locRes, jobsRes] = await Promise.all([
+  const [rowsRes, allRes, vRes, uvRes, rRes, iRes, kRes, uRes, sRes, kwRes, cgRes, subRes, locRes, jobsRes] = await Promise.all([
     applyFilters(supabase.from("businesses").select(dbSelect(f), { count: "exact" }), f)
       .order("name").order("id").range((page - 1) * PAGE, page * PAGE - 1),
-    count(""), count("likely_good"), count("deliverable_unverified"), count("risky"), count("invalid"), count("unknown"), count("unchecked"), count("suppressed"),
+    count(""), count("verified"), count("unverified"), count("risky"), count("invalid"), count("unknown"),
+    f.bm ? Promise.resolve({ count: 0, error: null }) : count("unchecked"),     // an email not checked yet has no business match
+    count("suppressed"),
     supabase.from("keyword_summary").select("keyword_id, keyword, google_rows, overture_rows")
       .or("google_rows.gt.0,overture_rows.gt.0").order("keyword").limit(500),
     supabase.from("category_groups").select("id, name").order("sort"),
@@ -40,9 +42,9 @@ export default async function DatabaseTab({ supabase, sp, online }: { supabase: 
   ]);
   const rows = (rowsRes.data ?? []) as unknown as Row[];
   const total = rowsRes.count ?? 0;
-  const all = allRes.count ?? 0, good = gRes.count ?? 0, deliverable = dRes.count ?? 0, risky = rRes.count ?? 0;
+  const all = allRes.count ?? 0, verified = vRes.count ?? 0, unverified = uvRes.count ?? 0, risky = rRes.count ?? 0;
   const invalid = iRes.count ?? 0, unknown = kRes.count ?? 0, unchecked = uRes.count ?? 0, suppressed = sRes.count ?? 0;
-  const old = Math.max(0, all - good - deliverable - risky - invalid - unknown - unchecked - suppressed);   // checked with the old rules
+  const old = Math.max(0, all - verified - unverified - risky - invalid - unknown - unchecked - suppressed);   // checked with older rules
   const keywords = (kwRes.data ?? []) as { keyword_id: number; keyword: string; google_rows: number; overture_rows: number }[];
   const groups = (cgRes.data ?? []) as { id: string; name: string }[];
   const subs = (subRes.data ?? []) as { id: string; name: string }[];
@@ -71,7 +73,7 @@ export default async function DatabaseTab({ supabase, sp, online }: { supabase: 
   const grpName = groups.find((g) => g.id === f.grp)?.name ?? f.grp;
   const catName = subs.find((s) => s.id === f.cat)?.name ?? f.cat;
   const scope = [kwName && `Keyword: ${kwName}`, grpName && `Category: ${grpName}`, catName && `Subcategory: ${catName}`,
-    f.country, f.state, f.q && `“${f.q}”`].filter(Boolean).join(" · ");
+    f.country, f.state, f.bm && `Business match: ${MATCH_FILTERS[f.bm as MatchFilter]}`, f.q && `“${f.q}”`].filter(Boolean).join(" · ");
   const query = dbHref(f).split("?")[1] ?? "";
   const back = dbHref(f, { page });
 
@@ -80,7 +82,7 @@ export default async function DatabaseTab({ supabase, sp, online }: { supabase: 
       {jobs.length > 0 && <div className="flex justify-end"><AutoRefresh seconds={4} /></div>}
 
       {/* ---------------- filters (plain GET form: they live in the URL) ---------------- */}
-      <form method="get" action="/admin/emails" className={`${card} grid gap-2 p-3 sm:grid-cols-2 lg:grid-cols-7`}>
+      <form method="get" action="/admin/emails" className={`${card} grid gap-2 p-3 sm:grid-cols-2 lg:grid-cols-8`}>
         <input type="hidden" name="tab" value="database" />
         <label className={`${label} lg:col-span-2`}>Keyword
           <select name="kw" defaultValue={f.kw} className={`${sel} mt-1 normal-case tracking-normal`}>
@@ -118,11 +120,17 @@ export default async function DatabaseTab({ supabase, sp, online }: { supabase: 
             {(Object.keys(EMAIL_FILTERS) as EmailFilter[]).map((k) => <option key={k} value={k}>{EMAIL_FILTERS[k]}</option>)}
           </select>
         </label>
+        <label className={label}>Business match
+          <select name="bm" defaultValue={f.bm} className={`${sel} mt-1 normal-case tracking-normal`}>
+            <option value="">Any</option>
+            {(Object.keys(MATCH_FILTERS) as MatchFilter[]).map((k) => <option key={k} value={k}>{MATCH_FILTERS[k]}</option>)}
+          </select>
+        </label>
         <div className="flex items-end gap-1">
           <input name="q" defaultValue={f.q} placeholder="Company…" className={sel} />
           <button className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700">Apply</button>
         </div>
-        {scope && <div className="flex items-center gap-2 text-xs text-slate-500 sm:col-span-2 lg:col-span-7">
+        {scope && <div className="flex items-center gap-2 text-xs text-slate-500 sm:col-span-2 lg:col-span-8">
           Showing: <b className="font-medium text-slate-700">{scope}</b>
           <Link href="/admin/emails?tab=database" className="font-medium text-indigo-600 hover:underline">clear</Link>
         </div>}
@@ -134,16 +142,16 @@ export default async function DatabaseTab({ supabase, sp, online }: { supabase: 
       <div className={`${card} space-y-3 p-3`}>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
           <Kpi title="Companies with email" value={all} sub={scope ? "for these filters" : "all"} href={dbHref(f, { es: "", page: 1 })} active={!f.es} />
-          <Kpi title="Likely good" status="likely_good" value={good} sub={`${pct(good, all)} · 70+ · mailbox untested`} href={dbHref(f, { es: "likely_good", page: 1 })} active={f.es === "likely_good"} />
-          <Kpi title="Deliverable" status="deliverable_unverified" value={deliverable} sub={`${pct(deliverable, all)} · not verified`} href={dbHref(f, { es: "deliverable_unverified", page: 1 })} active={f.es === "deliverable_unverified"} />
-          <Kpi title="Risky" status="risky" value={risky} sub={`${pct(risky, all)} · below 50`} href={dbHref(f, { es: "risky", page: 1 })} active={f.es === "risky"} />
+          <Kpi title="Verified" status="verified" value={verified} sub={`${pct(verified, all)} · mailbox accepted`} href={dbHref(f, { es: "verified", page: 1 })} active={f.es === "verified"} />
+          <Kpi title="Unverified" status="unverified" value={unverified} sub={`${pct(unverified, all)} · mailbox not tested`} href={dbHref(f, { es: "unverified", page: 1 })} active={f.es === "unverified"} />
+          <Kpi title="Risky" status="risky" value={risky} sub={`${pct(risky, all)} · accept-all, parked`} href={dbHref(f, { es: "risky", page: 1 })} active={f.es === "risky"} />
           <Kpi title="Invalid" status="invalid" value={invalid} sub={pct(invalid, all)} href={dbHref(f, { es: "invalid", page: 1 })} active={f.es === "invalid"} />
-          <Kpi title="Unknown" status="unknown" value={unknown} sub="no DNS answer yet" href={dbHref(f, { es: "unknown", page: 1 })} active={f.es === "unknown"} />
+          <Kpi title="Unknown" status="unknown" value={unknown} sub="no clear answer yet" href={dbHref(f, { es: "unknown", page: 1 })} active={f.es === "unknown"} />
           <Kpi title="Not checked yet" status="none" value={unchecked} sub={pct(unchecked, all)} href={dbHref(f, { es: "unchecked", page: 1 })} active={f.es === "unchecked"} />
           <Kpi title="Do not contact" status="suppressed" value={suppressed} sub="no-reply, unsubscribed, DNC list" href={dbHref(f, { es: "suppressed", page: 1 })} active={f.es === "suppressed"} />
         </div>
-        <StackBar total={all} parts={[{ key: "likely_good", value: good }, { key: "deliverable_unverified", value: deliverable }, { key: "risky", value: risky },
-          { key: "invalid", value: invalid }, { key: "suppressed", value: suppressed }, { key: "unknown", value: unknown }, { key: "valid", value: old }, { key: "unchecked", value: unchecked }]} />
+        <StackBar total={all} parts={[{ key: "verified", value: verified }, { key: "unverified", value: unverified }, { key: "risky", value: risky },
+          { key: "invalid", value: invalid }, { key: "suppressed", value: suppressed }, { key: "unknown", value: unknown }, { key: "old", value: old }, { key: "unchecked", value: unchecked }]} />
         <p className="text-xs text-slate-500">{MAILBOX_NOTE}</p>
       </div>
 
@@ -172,11 +180,11 @@ export default async function DatabaseTab({ supabase, sp, online }: { supabase: 
             <thead>
               <tr>
                 <th className={`${th} w-10`}><SelectAll /></th>
-                {["Company", "Email", "Status", "Score", "Why", "Checked"].map((h) => <th key={h} className={th}>{h}</th>)}
+                {["Company", "Email", "Status", "Score", "Match", "Why", "Checked"].map((h) => <th key={h} className={th}>{h}</th>)}
               </tr>
             </thead>
             <tbody>
-              {rows.length === 0 && <tr><td colSpan={7} className="px-4 py-12 text-center text-slate-500">No company with an email matches these filters.</td></tr>}
+              {rows.length === 0 && <tr><td colSpan={8} className="px-4 py-12 text-center text-slate-500">No company with an email matches these filters.</td></tr>}
               {rows.map((r) => {
                 const eb = r.eb && r.eb.status !== "none" ? r.eb : null;
                 const others = (eb?.emails ?? new Set([r.email, ...(r.emails ?? [])].filter(Boolean)).size) - 1;
@@ -192,7 +200,8 @@ export default async function DatabaseTab({ supabase, sp, online }: { supabase: 
                       {others > 0 && <div className="text-xs text-slate-400">+{others} more</div>}
                     </td>
                     <td className={td}>{eb ? <StatusBadge s={eb.status} tested={mailboxTested(scoreOf.get(r.id)?.reasons)} /> : <span className="text-xs text-slate-400">not checked</span>}</td>
-                    <td className={`${td} tabular-nums text-slate-800`}>{eb ? <ScoreCell score={eb.score} reasons={scoreOf.get(r.id)?.reasons} business rel={scoreOf.get(r.id)?.rel} status={eb.status} /> : ""}</td>
+                    <td className={`${td} tabular-nums text-slate-800`}>{eb ? <ScoreCell score={eb.score} reasons={scoreOf.get(r.id)?.reasons} status={eb.status} /> : ""}</td>
+                    <td className={td}>{eb ? <MatchCell match={eb.business_match} score={eb.match_score} reasons={scoreOf.get(r.id)?.reasons} rel={scoreOf.get(r.id)?.rel} /> : ""}</td>
                     <td className={`${td} max-w-[260px]`}><ReasonChip code={reasons.get(r.id) ?? ""} /></td>
                     <td className={`${td} whitespace-nowrap text-xs text-slate-500`}>{eb ? when(eb.checked_at) : ""}</td>
                   </tr>

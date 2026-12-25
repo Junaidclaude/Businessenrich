@@ -1,10 +1,10 @@
-"""Email check, rules v2: about 30 MADE-UP cases through the real code, with a fake DNS (no network, no SMTP, no email
-sent, the DNS cache file is not written). Shows input | 10 steps | status | score | main reason, plus what rules v1
-said, and marks every case where the result differs from the prediction written below before the first run.
+"""Email check, rules v6: about 40 MADE-UP cases through the real code, with a fake DNS (no network, no SMTP, no email
+sent, the DNS cache file is not written). Shows input | 11 steps | status | score | business match | main reason, and
+marks every case where the status or the business match differs from the prediction written below before the run.
+No SMTP here, so no case can be verified: a company's email with a working domain is unverified, whatever its match.
 
     python engine/email_cases_test.py
 """
-import importlib.util
 import os
 import sys
 from collections import Counter
@@ -60,21 +60,6 @@ class FakeRun:
         pass
 
 
-def v1_dns(domain):
-    """what rules v1 got for the same zone: no AAAA, and a second server failure = 'servfail' (DNS broken)"""
-    z = ZONES[domain]
-    if z == "NX":
-        return "nxdomain"
-    if z == "TIMEOUT":
-        return "error"
-    if z == "SERVFAIL":
-        return "servfail"
-    mx = z.get("MX", [])
-    if mx:
-        return "null_mx" if mx == ["."] else "parked" if R.is_parked(mx) else "ok"
-    return "no_mx" if z.get("A") else "no_mail"
-
-
 # ------------------------------------------------------------------------------------------------ made-up pages
 def ev(url, html):
     return EE.find_evidence(url, html)
@@ -123,60 +108,51 @@ BIZ = {  # name, website, people on the site, suburb
 W, G, O = "website", "website_old", "foursquare"     # source labels: website crawl, Google (old website list), Overture
 FB = "meta"                                           # Overture row that came from a Facebook page
 
-# (what it shows, email as found, business or "" for typed, sources, prediction: status written before the first run)
+# (what it shows, email as found, business or "" for typed, sources, prediction written before the run:
+#  (status, business match) - no business match for a typed email or an invalid / suppressed one)
 CASES = [
-    ("own domain, contact page mailto", "info@wattlecreekplumbing.com.au", "B1", [W], "likely_good"),
-    ("first name of a person on the site", "priya@wattlecreekplumbing.com.au", "B1", [W], "likely_good"),
-    ("gmail + last name of that person", "naidu.priya88@gmail.com", "B1", [W], "likely_good"),
-    ("gmail + business name, only on Facebook", "bluegumbakery@gmail.com", "B3", [FB], "deliverable_unverified"),
-    ("gmail + business name, on its own website", "bluegumbakery.orders@gmail.com", "B3", [W], "likely_good"),
-    ("gmail alone: no minus", "tradie4521@gmail.com", "B3", [FB], "deliverable_unverified"),
-    ("file name", "logo@2x.png", "B3", [W], "invalid"),
-    ("glued text", "name@wattlecreekplumbing.com.auimportant", "B1", [W], "invalid"),
-    ("glued text (v1 let this one through)", "sales@wattlecreekplumbing.com.auphone", "B1", [W], "invalid"),
-    ("template domain", "you@yourdomain.com", "B3", [W], "invalid"),
-    ("template name", "john.doe@bluegumbakery.com.au", "B3", [W], "invalid"),
-    ("no-reply = do not contact", "noreply@bluegumbakery.com.au", "B3", [W], "suppressed"),
-    ("throw-away domain", "bookings@yopmail.com", "B3", [O], "invalid"),
-    ("typo gmial.com", "info@gmial.com", "B3", [O], "invalid"),
-    ("parked domain = risky", "info@hollowridgeestate.com.au", "B7", [O], "risky"),
-    ("domain does not exist", "contact@nosuchplace-tiles.com.au", "B14", [O], "invalid"),
-    ("only an A record", "office@ironbarkjoinery.com.au", "B8", [O], "deliverable_unverified"),
-    ("only an AAAA record", "info@tuatarahostel.nz", "B9", [O], "deliverable_unverified"),
-    ("DNS timeout (simulated)", "bookings@saltbushmotel.com.au", "B10", [O], "unknown"),
-    ("DNS server failure (simulated)", "admin@riverstonevet.com.au", "B11", [O], "unknown"),
-    ("no DNS answer, 5th run over 16 days", "stay@quietcove-bnb.com.au", "B15", [O], "risky"),
-    ("null MX: takes no mail", "orders@closedshopfront.com.au", "B12", [O], "invalid"),
-    ("no MX, no address", "info@emptylotdomain.com.au", "B13", [O], "invalid"),
-    ("web designer, 'designed by' footer", "web@pixelfoxstudio.com.au", "B4", [W], "risky"),
-    ("same designer, plain text", "web@pixelfoxstudio.com.au", "B5", [W], "risky"),
-    ("same designer, 'powered by' footer", "web@pixelfoxstudio.com.au", "B6", [W], "risky"),
-    ("'site by' credit on 1 site only", "hello@inkwellweb.com.au", "B10", [W], "risky"),
-    ("Overture + Google + website agree", "enquiries@kauripointdental.co.nz", "B2", [FB, G, W], "likely_good"),
-    ("2 sources agree", "orders@bluegumbakery.com.au", "B3", [O, W], "likely_good"),
-    ("JSON-LD on the contact page", "reception@kauripointdental.co.nz", "B2", [W], "likely_good"),
-    ("random-looking gmail", "xq7zkw9p@gmail.com", "B3", [FB], "risky"),
-    ("one gmail on 2 unrelated businesses", "frontdesk.team@gmail.com", "B2", [O], "risky"),
-    ("(its second business)", "frontdesk.team@gmail.com", "B3", [O], "risky"),
-    ("typed: gmail", "sam.ortega@gmail.com", "", [], "deliverable_unverified"),
-    ("typed: business domain", "sales@wattlecreekplumbing.com.au", "", [], "deliverable_unverified"),
-    ("typed: typo gmai.com", "jo.sample@gmai.com", "", [], "invalid"),
-    ("typed: domain with only an A record", "pat@ironbarkjoinery.com.au", "", [], "risky"),
+    ("own domain, contact page mailto", "info@wattlecreekplumbing.com.au", "B1", [W], ("unverified", "high")),
+    ("first name of a person on the site", "priya@wattlecreekplumbing.com.au", "B1", [W], ("unverified", "high")),
+    ("gmail + last name of that person", "naidu.priya88@gmail.com", "B1", [W], ("unverified", "high")),
+    ("gmail + business name, only on Facebook", "bluegumbakery@gmail.com", "B3", [FB], ("unverified", "medium")),
+    ("gmail + business name, on its own website", "bluegumbakery.orders@gmail.com", "B3", [W], ("unverified", "high")),
+    ("gmail alone: no minus", "tradie4521@gmail.com", "B3", [FB], ("unverified", "medium")),
+    ("file name", "logo@2x.png", "B3", [W], ("invalid", "")),
+    ("glued text", "name@wattlecreekplumbing.com.auimportant", "B1", [W], ("invalid", "")),
+    ("glued text (v1 let this one through)", "sales@wattlecreekplumbing.com.auphone", "B1", [W], ("invalid", "")),
+    ("template domain", "you@yourdomain.com", "B3", [W], ("invalid", "")),
+    ("template name", "john.doe@bluegumbakery.com.au", "B3", [W], ("invalid", "")),
+    ("no-reply = do not contact", "noreply@bluegumbakery.com.au", "B3", [W], ("suppressed", "")),
+    ("throw-away domain", "bookings@yopmail.com", "B3", [O], ("invalid", "")),
+    ("typo gmial.com", "info@gmial.com", "B3", [O], ("invalid", "")),
+    ("parked domain = risky", "info@hollowridgeestate.com.au", "B7", [O], ("risky", "high")),
+    ("domain does not exist", "contact@nosuchplace-tiles.com.au", "B14", [O], ("invalid", "")),
+    ("only an A record", "office@ironbarkjoinery.com.au", "B8", [O], ("unverified", "high")),
+    ("only an AAAA record", "info@tuatarahostel.nz", "B9", [O], ("unverified", "high")),
+    ("DNS timeout (simulated)", "bookings@saltbushmotel.com.au", "B10", [O], ("unknown", "high")),
+    ("DNS server failure (simulated)", "admin@riverstonevet.com.au", "B11", [O], ("unknown", "high")),
+    ("no DNS answer, 5th run over 16 days", "stay@quietcove-bnb.com.au", "B15", [O], ("risky", "high")),
+    ("null MX: takes no mail", "orders@closedshopfront.com.au", "B12", [O], ("invalid", "")),
+    ("no MX, no address", "info@emptylotdomain.com.au", "B13", [O], ("invalid", "")),
+    ("web designer, 'designed by' footer", "web@pixelfoxstudio.com.au", "B4", [W], ("unverified", "low")),
+    ("same designer, plain text", "web@pixelfoxstudio.com.au", "B5", [W], ("unverified", "low")),
+    ("same designer, 'powered by' footer", "web@pixelfoxstudio.com.au", "B6", [W], ("unverified", "low")),
+    ("'site by' credit on 1 site only", "hello@inkwellweb.com.au", "B10", [W], ("unverified", "low")),
+    ("Overture + Google + website agree", "enquiries@kauripointdental.co.nz", "B2", [FB, G, W], ("unverified", "high")),
+    ("2 sources agree", "orders@bluegumbakery.com.au", "B3", [O, W], ("unverified", "high")),
+    ("JSON-LD on the contact page", "reception@kauripointdental.co.nz", "B2", [W], ("unverified", "high")),
+    ("random-looking gmail (a flag, no points)", "xq7zkw9p@gmail.com", "B3", [FB], ("unverified", "medium")),
+    ("one gmail on 2 unrelated businesses", "frontdesk.team@gmail.com", "B2", [O], ("unverified", "low")),
+    ("(its second business)", "frontdesk.team@gmail.com", "B3", [O], ("unverified", "low")),
+    ("typed: gmail", "sam.ortega@gmail.com", "", [], ("unverified", "")),
+    ("typed: business domain", "sales@wattlecreekplumbing.com.au", "", [], ("unverified", "")),
+    ("typed: typo gmai.com", "jo.sample@gmai.com", "", [], ("invalid", "")),
+    ("typed: domain with only an A record", "pat@ironbarkjoinery.com.au", "", [], ("unverified", "")),
 ]
 
-# ------------------------------------------------------------------------------------------------ run v1 (backup)
-B = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "_archive", "backups_2026-12-22",
-                 "engine_email_rules_before_rules_v2_171343.py")
-R1 = None
-if os.path.exists(B):
-    spec = importlib.util.spec_from_file_location("email_rules_v1", B)
-    R1 = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(R1)
-
-
 def main():
-    # 1. facts (v2 with evidence) + sharing over all business cases
-    pairs, pairs1, facts = [], [], []
+    # 1. facts (with evidence) + sharing over all business cases
+    pairs, facts = [], []
     for what, raw, b, src, _ in CASES:
         name, site, people, places = BIZ[b] if b else ("", "", [], [])
         email = R.clean(raw)[0]
@@ -184,12 +160,7 @@ def main():
         facts.append(f)
         if b:
             pairs.append((f, b, site, name))
-        if R1 and b:
-            pairs1.append((R1.analyse(raw, site, name, places, people, src), b, site, name))
     R.apply_sharing(pairs)
-    if R1:
-        R1.apply_sharing(pairs1)
-    f1_of = {(p[0].raw, p[1]): p[0] for p in pairs1}
 
     # 2. DNS: every domain once per run (the real dns_phase + lookup on the fake DNS)
     todo = [f.domain for f in facts if f.domain and not f.hard]
@@ -206,31 +177,22 @@ def main():
         d = cache.get(f.domain) if f.domain and not f.hard else None
         dns = V.dns_of(d)                   # as the checker does (unreachable after the no-answer streak)
         st, pts, why = R.score(f, dns, business=bool(b), published=bool(b))
+        m_pts, m_lab, _ = R.match_for(f, st, bool(b))
         steps = "".join(marks[v] for v in R.steps(why, bool(b)).values())
-        v1 = ""
-        if R1:
-            dns1 = {"status": v1_dns(f.domain)} if f.domain and f.domain in ZONES and not f.hard else None
-            if b:
-                f1 = f1_of[(raw, b)]
-                dns1 = dns1 if not f1.hard else None
-                v1 = "%s %d" % R1.score(f1, dns1)[:2]
-            else:
-                f1 = R1.analyse(raw, "", "")
-                dns1 = dns1 if not f1.hard else None
-                v1 = "%s %d" % R1.unproven(*R1.score_standalone(f1, dns1))[:2]
+        match = f"{m_lab} {m_pts}" if m_lab else "-"
         note = []
         if f.suggestion:
             note.append(f"suggests {f.suggestion}")
         if d and d["status"] in ("error", "servfail"):
             note.append("asked again every 30 days" if V.unreachable(d) else f"asked again after {V.NO_ANSWER_RETRY_HOURS} h")
-        flag = "" if st == expect else f"  <-- predicted {expect}"
+        flag = "" if (st, m_lab) == expect else f"  <-- predicted {expect[0]} {expect[1] or '-'}"
         if flag:
-            surprises.append((raw, b, expect, st, pts))
-        rows.append((len(rows) + 1, raw, b or "typed", what, steps, st, pts, R.main_reason(why, st, bool(b)), v1, "; ".join(note), flag))
+            surprises.append((raw, b, expect, (st, m_lab), pts, m_pts))
+        rows.append((len(rows) + 1, raw, b or "typed", what, steps, st, pts, match, R.main_reason(why, st, bool(b)), "; ".join(note), flag))
 
-    print("Steps: 1 format, 2 spelling, 3 blocklist, 4 template, 5 domain, 6 mail server, 7 mailbox, 8 looks real,")
-    print("       9 business, 10 shared.   P pass  W warning  F fail  ? no answer  - not reached  o not tested\n")
-    print("| # | input | biz | case | steps 1-10 | status v2 | score | main reason | v1 said | note |")
+    print("Steps: 1 format, 2 spelling, 3 blocklist, 4 domain, 5 mail server, 6 SMTP answered, 7 mailbox, 8 catch-all,")
+    print("       9 looks real, 10 business, 11 shared.   P pass  W warning  F fail  ? no answer  - not reached  o not tested\n")
+    print("| # | input | biz | case | steps 1-11 | status | score | business match | main reason | note |")
     print("|---|---|---|---|---|---|---|---|---|---|")
     for r in rows:
         print("| %d | %s | %s | %s | `%s` | %s | %d | %s | %s | %s%s |" % r)
@@ -247,6 +209,11 @@ def main():
     h = lambda n: V.iso(V.now() - V.dt.timedelta(hours=n))
     print("  answer kept (not asked again)?",
           {f"{s} {n} h ago": V.is_fresh({"status": s, "at": h(n)}) for s, n in (("ok", 13), ("error", 1), ("error", 13), ("servfail", 13))})
+    ago_h = lambda n: V.now() - V.dt.timedelta(hours=n)
+    kept = {f"{s} {n} h ago": V.smtp_fresh(s, ago_h(n)) for s, n in (("accepted", 48), ("accepted", 24 * 31), ("rejected", 48),
+                                                                        ("unknown", 1), ("unknown", 7), ("no_connect", 7))}
+    print("  mailbox answer kept (not asked again)?", kept)
+    assert list(kept.values()) == [True, False, True, True, False, False], kept
 
     print("\nevidence found on the made-up pages:")
     for e in PAGES:
@@ -256,7 +223,9 @@ def main():
     for s in surprises:
         print("  surprise:", s)
     print("statuses:", dict(Counter(r[5] for r in rows)))
+    print("business match:", dict(Counter(r[7].split()[0] for r in rows)))
+    return 1 if surprises else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -21,8 +21,8 @@ export const btnGhost = `${btn} border border-slate-200 bg-white text-slate-700 
 export const th = "whitespace-nowrap border-b border-slate-200 bg-slate-50 px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500";
 export const td = "border-b border-slate-100 px-3 py-2 align-middle";
 
-/** status pill: icon + word (colour never alone). A likely good email also says "mailbox untested" unless tested
- *  (a mail server confirmed the mailbox: mailboxTested(reasons)); note = false leaves that out (headings of a group). */
+/** status pill: icon + word (colour never alone). An OLD "likely good" result (rules v5, before the mailbox could be
+ *  tested) also says "mailbox untested" unless a mail server confirmed it; note = false leaves that out (headings). */
 export function StatusBadge({ s, big = false, tested = false, note = true }: { s: string; big?: boolean; tested?: boolean; note?: boolean }) {
   const pill = (
     <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full font-semibold ring-1 ring-inset ${big ? "px-2.5 py-1 text-sm" : "px-2 py-0.5 text-xs"} ${STATUS_STYLE[s] ?? STATUS_STYLE.unknown}`}>
@@ -59,17 +59,17 @@ export function Bar({ value, total, cls = "bg-indigo-500" }: { value: number; to
 }
 
 export const STATUS_BAR: Record<string, string> = {
-  likely_good: "bg-emerald-500", deliverable_unverified: "bg-sky-500", risky: "bg-amber-400", invalid: "bg-red-500", unknown: "bg-slate-400",
-  suppressed: "bg-slate-800",
-  unchecked: "bg-slate-200", pending: "bg-blue-300", valid: "bg-emerald-500",   // valid: checked with the old rules
+  verified: "bg-emerald-500", unverified: "bg-sky-500", risky: "bg-amber-400", invalid: "bg-red-500", unknown: "bg-slate-400",
+  suppressed: "bg-slate-800", unchecked: "bg-slate-200", pending: "bg-blue-300",
+  old: "bg-sky-300", likely_good: "bg-sky-300", deliverable_unverified: "bg-sky-300", valid: "bg-sky-300",   // older rules
 };
 
-/** one stacked bar (likely good / deliverable / risky / ...), 2px white gaps between parts; the tiles next to it name the parts */
+/** one stacked bar (verified / unverified / risky / ...), 2px white gaps between parts; the tiles next to it name the parts */
 export function StackBar({ parts, total }: { parts: { key: string; value: number }[]; total: number }) {
   const shown = parts.filter((p) => p.value > 0);
   return (
     <div className="flex h-2 w-full gap-[2px] overflow-hidden rounded-full bg-slate-100" role="img"
-         aria-label={shown.map((p) => `${STATUS_TEXT[p.key] ?? p.key} ${pct(p.value, total)}`).join(", ")}>
+         aria-label={shown.map((p) => `${p.key === "old" ? "older rules" : STATUS_TEXT[p.key] ?? p.key} ${pct(p.value, total)}`).join(", ")}>
       {total > 0 && shown.map((p) => <div key={p.key} className={STATUS_BAR[p.key] ?? "bg-slate-300"} style={{ width: `${(p.value * 100) / total}%` }} />)}
     </div>
   );

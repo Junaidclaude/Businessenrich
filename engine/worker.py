@@ -39,7 +39,9 @@ import overture_collector as OC
 import merge_apply as MA
 
 VERSION = "engine-worker/0.1"
-HEARTBEAT_SECONDS = 5
+HEARTBEAT_SECONDS = 20         # the website calls the engine online while the last beat is under 60 s old
+REVIEWS_EVERY = 60             # accepted review items are looked for at most once a minute
+SETTINGS_EVERY = 300           # engine_settings (poll_seconds) is read again every 5 minutes
 
 
 def _raise(msg):              # loader errors must end the job, not the whole worker
@@ -65,6 +67,7 @@ class Worker:
         self._alive = True
         self._email_warned = False             # "email check tables missing" is logged once
         self.email_proc, self._email_started = None, 0.0
+        self._reviews_at, self._poll, self._poll_at = 0.0, 10, 0.0   # fewer requests while idle
         os.makedirs(C.STATE_DIR, exist_ok=True)
         self.logf = open(os.path.join(C.STATE_DIR, "worker.log"), "a", encoding="utf-8")
         self.beat()
@@ -416,7 +419,9 @@ class Worker:
             if job:
                 self.run(job)
                 continue
-            self.reviews()
+            if time.monotonic() - self._reviews_at >= REVIEWS_EVERY:
+                self._reviews_at = time.monotonic()
+                self.reviews()
             if not self.email_checker_alive():
                 self.start_email_checker()          # (again, if it stopped)
             if not self.email_checker_alive():
@@ -424,11 +429,13 @@ class Worker:
             if once:
                 self.log("queue empty - stopping (--once)")
                 return
-            try:
-                poll = OA.settings(self.db)["poll_seconds"]
-            except OA.JobError:
-                poll = 10
-            time.sleep(poll)
+            if time.monotonic() - self._poll_at >= SETTINGS_EVERY:
+                self._poll_at = time.monotonic()
+                try:
+                    self._poll = OA.settings(self.db)["poll_seconds"]
+                except OA.JobError:
+                    self._poll = 10
+            time.sleep(self._poll)
 
     def close(self):
         self.stop_email_checker()

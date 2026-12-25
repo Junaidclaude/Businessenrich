@@ -26,7 +26,7 @@ sudo apt-get update && sudo apt-get install -y git
 git clone https://github.com/Junaidclaude/Businessenrich.git
 cd Businessenrich
 bash engine/deploy/setup_server.sh        # 1st run: makes engine/.env and stops
-nano engine/.env                          # paste SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_DB_URL (+ EMAIL_QEV_KEY)
+nano engine/.env                          # paste SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_DB_URL
 bash engine/deploy/setup_server.sh        # 2nd run: checks and starts the service
 ```
 

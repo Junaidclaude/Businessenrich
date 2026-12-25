@@ -1,51 +1,48 @@
 """
-Email check RULES (no network, no database): clean an email, check its form, and score how genuine it is for ONE
-business. Used by email_validate.py; tested by email_rules_test.py.
+Email check RULES (no network, no database): clean an email, check its form and score it. Used by email_validate.py;
+tested by email_rules_test.py.
 
-Rules v2. Score 0-99 = how sure we are that this address is a real, working address of THIS business.
-Company email (start 40):
-    + who it belongs to (one of these, plus the person's name on top):
-          same domain as the website +30 | company / website name in the email +22 (part +10) |
-          free mail (gmail...) with the company name +22 (part +10) | free mail on its own 0 (never a minus by itself) |
-          no website to compare 0 | some other domain -10 | first or last name of a person found on that site +15
-    + branch / suburb name +3
-    + evidence (together at most +20): listing the company manages +8 | found on its website +5 | Facebook page +3 |
-          on a contact / about page +5 | in the site's structured data (JSON-LD) +3   (these at most +12) |
-          the same email in 2 of Overture / Google / the website +10, in all 3 +15
-    - looks random -15
-    - shared (the worst one counts): on 3+ unrelated companies or websites -50 | in "site by / designed by /
-          powered by" text -40 | 2 unrelated companies -10 (0 when the domain is not theirs) | many listings on a
-          domain that is not theirs -15
-    + DNS: mail server (MX) +15 | no MX but an A / AAAA address -10 (warning: RFC 5321 "implicit MX")
-Email on its own (typed / uploaded, start 50): looks random -20 | MX +15 | only A / AAAA -5; free mail and role
-    addresses are shown, never a minus.
-Typed or uploaded (nobody published it): at most 69, so never "likely good".
-Free mail (gmail, outlook...) of a company: at most 69 unless it was found on the company's OWN website (the crawler or
-    the old Google scraper's site crawl; not a Facebook / Wix / link page). Listings alone (Overture, Facebook) are not
-    proof that a free address is theirs.
-Near-miss domain (rules v3): the domain is one edit away (a letter added, removed, changed, or two neighbours swapped)
-    from the business's own website domain (near_site_domain) or from a big provider's domain (near_provider_domain:
-    gmail, outlook, hotmail, yahoo, icloud, bigpond, optusnet): a fix is SUGGESTED and 25 points come off; not invalid.
-Events (engine/sql/email_check_5.sql + 7, email_events): a hard bounce makes the address invalid (score 2); an
-    unsubscribe, a spam complaint or the do-not-contact list makes it "suppressed" (score 0, never used again).
-    Matched by address, on every business.
-DO NOT CONTACT (rules v4, status "suppressed", email_checks.do_not_contact = true): no-reply addresses (noreply@,
-    donotreply@ ...), unsubscribed, complaint, the do-not-contact list; a hard bounce is invalid AND do not contact.
-Parked / for-sale domain (rules v4): "risky" (score at most 49, reason parked_domain), never invalid.
-Hard fails (always "invalid"): not an email / file name / text glued to the end / template or placeholder / known
-third-party / throw-away service / typo in the domain (a fix is SUGGESTED, the email is never changed) /
-domain does not exist (NXDOMAIN) / domain takes no mail (null MX, or no MX and no address) / mailbox rejected
-(mail server or the mailbox check API said it does not exist).
-No answer from DNS (timeout, server failure) is never a fail: status "unknown", asked again after 12 hours. A domain
-    with no answer on 5 runs in a row over at least 14 days is "unreachable_domain": status risky (score at most 49),
-    never invalid, and asked again only every 30 days (the streak is kept in email_domains.dns_fail_runs /
-    dns_fail_since and in the local DNS cache).
-Status: invalid (hard fail) | unknown (DNS gave no answer / not asked yet) | likely_good (70+) |
-        deliverable_unverified (50-69) | risky (below 50). The mailbox itself is never tested (no SMTP), so nothing
-        is ever called "verified".
-likely_good means: format, domain and mail server are fine (and it fits the business); the mailbox itself is NOT
-        tested. A mailbox result "accepted" (smtp = 'accepted', e.g. from a verification service saved in
-        email_checks.smtp_result) lifts the free-mail and typed caps, so such an address may become likely_good.
+Rules v6: TWO numbers per email.
+1. score 0-100 = how sure we are that the MAILBOX exists. Each test adds only what it proves (POINTS):
+       format 5 | spelling 5 | blocklist (throw-away service, template address, known third party) 5 |
+       domain exists 5 | mail server (MX) 10 (only an A / AAAA address: 5) | the mail server answered our check 10 |
+       mailbox accepted 50 (by a server that says yes to every address: 10) | a made-up address was refused 10.
+   A failed must-pass test = invalid (score 0). DNS alone reaches at most 30, so it is never called valid.
+2. match_score 0-100 and business_match high (70+) | medium (50-69) | low = how well the email fits the business it
+   was found on (only for a company's emails; '' for an email on its own). Start 55:
+       + who it belongs to (one of these, the person's name on top): same domain as the website +30 | company /
+         website name in the email +22 (part +10) | free mail (gmail...) with the company name +22 (part +10) |
+         free mail on its own 0 | no website to compare 0 | some other domain -10 | first or last name of a person
+         found on that site +15
+       + branch / suburb name +3
+       + evidence (together at most +20): listing the company manages +8 | found on its website +5 | Facebook page
+         +3 | on a contact / about page +5 | in the site's structured data (JSON-LD) +3 (these at most +12) | the
+         same email in 2 of Overture / Google / the website +10, in all 3 +15
+       - shared (the worst one counts): on 3+ unrelated companies or websites -50 | in "site by / designed by /
+         powered by" text -40 | 2 unrelated companies -10 (0 when the domain is not theirs) | many listings on a
+         domain that is not theirs -15
+       - one letter away from its own website's domain -25
+       free mail not found on the company's OWN website (only in listings): at most 69 (medium).
+Status (decided by the tests, not by a score band):
+   verified    the mail server accepted the mailbox (score 80-100: 100 = every test passed; made-up-address test
+               unclear -10, near-miss domain -5, no MX record -5)
+   unverified  format, domain and mail server are fine, the mailbox was not tested (score 20-30)
+   risky       the mail server says yes to every address (accept-all), a parked / for-sale domain, or a domain that
+               gave no DNS answer on 5 runs over 14+ days (unreachable_domain)
+   unknown     no clear answer yet: DNS gave none (timeout, server failure), or the mail server gave none or could
+               not be reached; asked again later
+   invalid     a must-pass test failed: not an email / file name / text glued to the end / typo in the domain (a
+               fix is SUGGESTED, the email is never changed) / throw-away service / template or placeholder / known
+               third party / domain does not exist / domain takes no mail (null MX, or no MX and no address) / the
+               mail server said the mailbox does not exist / an email to it bounced hard
+   suppressed  DO NOT CONTACT (email_checks.do_not_contact = true): a no-reply address, unsubscribed, a spam
+               complaint, the do-not-contact list (email_events). A hard bounce is invalid AND do not contact.
+Flags (shown, no points): role address (info@, sales@), free mail, looks random.
+Near-miss domain: one edit away (a letter added, removed, changed, or two neighbours swapped) from the business's own
+    website domain (near_site_domain) or from a big provider's domain (near_provider_domain: gmail, outlook, hotmail,
+    yahoo, icloud, bigpond, optusnet): a fix is SUGGESTED and the spelling test gives 0; never invalid.
+No DNS answer is never a fail: unknown, asked again after 12 hours; no answer on 5 runs in a row over 14+ days =
+    unreachable_domain (risky), asked again every 30 days.
 ALGO_VERSION: raise it when the rules change, so the next run scores every email again.
 """
 import os
@@ -54,21 +51,25 @@ import unicodedata
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, unquote, urlparse
 
-ALGO_VERSION = 5                              # 5: big disposable list (lists/disposable_domains.txt), API disposable
-                                              # 4: parked = risky, no-reply = do not contact, mailbox check API
+ALGO_VERSION = 6                              # 6: score = is the MAILBOX there (points per test); business fit apart
+                                              # 5: big disposable list (lists/disposable_domains.txt)
+                                              # 4: parked = risky, no-reply = do not contact
                                               # 3: near-miss domains, website_old +5, email events
-GOOD_FROM, DELIVERABLE_FROM = 70, 50          # likely_good 70+, deliverable_unverified 50-69, risky below
-UNPUBLISHED_MAX = 69                          # typed / uploaded: at most "deliverable, not verified"
-FREE_OFF_SITE_MAX = 69                        # free mail not seen on the company's own website: the same
-STATUSES = ("likely_good", "deliverable_unverified", "risky", "unknown", "invalid", "suppressed")
+POINTS = {"format": 5, "spelling": 5, "blocklist": 5, "domain": 5, "mail_server": 10, "smtp": 10, "mailbox": 50,
+          "catch_all": 10}                    # what each test proves (the website shows the same table)
+NO_MX_POINTS = 5                              # only an A / AAAA address: mail may still arrive (RFC 5321 5.1)
+ACCEPT_ALL_POINTS = 10                        # "accepted" by a server that says yes to every address: proves little
+STATUSES = ("verified", "unverified", "risky", "unknown", "invalid", "suppressed")
+OLD_STATUSES = ("likely_good", "deliverable_unverified", "valid")   # rules v1-v5, still in old verify-job results
+MATCH_START, MATCH_HIGH, MATCH_MEDIUM = 55, 70, 50   # business_match: high 70+, medium 50-69, low below
+FREE_OFF_SITE_MAX = 69                        # free mail not seen on the company's own website: at most medium
 NEAR_MIN_NAME = 5                             # near_site_domain: names shorter than this are not compared (ava / ama)
-NEAR_PENALTY = 25                             # near_site_domain / near_provider_domain: points off (not invalid)
+NEAR_PENALTY = 25                             # near_site_domain: business match points off (not invalid)
 # big providers: a domain one edit away from these (and not a free-mail domain itself) is probably a typo
 BIG_PROVIDERS = ("gmail.com", "outlook.com", "outlook.com.au", "hotmail.com", "hotmail.com.au", "yahoo.com", "yahoo.com.au",
                  "icloud.com", "bigpond.com", "bigpond.net.au", "bigpond.com.au", "optusnet.com.au")
 SUPPRESS_EVENTS = ("unsubscribed", "complaint", "do_not_contact")   # email_events that stop an address for good
 DNC_REASONS = SUPPRESS_EVENTS + ("no_reply",)                        # status suppressed = do not contact
-PARKED_MAX = 49                               # parked domain: at most risky
 
 # ------------------------------------------------------------------------------------------------ word lists
 FREE = set("""
@@ -726,11 +727,76 @@ SOURCE_REASON = {k: v[0] for k, v in QUALITY.items()}
 DNS_HARD = {"nxdomain": "domain_not_found", "null_mx": "null_mx", "no_mail": "no_mail_server"}   # parked: risky (v4)
 
 
+def match(f, business=True):
+    """(match_score 0-100, business_match, reasons): how well the email fits the business it was found on (rules v6: a
+    number of its own, the mailbox score does not use it). business_match: high (MATCH_HIGH+) | medium (MATCH_MEDIUM+)
+    | low. business=False (an email on its own): (0, '', [])."""
+    if not business:
+        return 0, "", []
+    why, fit = [], 0
+    if f.rel == "match":
+        fit = 30; why.append("domain_match")
+    elif f.rel == "free":
+        fit = {2: 22, 1: 10}.get(f.name_level, 0)     # free mail on its own: 0, never a minus
+        why += {2: ["free_name_match"], 1: ["free_name_partial"]}.get(f.name_level, []) + ["free_email"]
+    elif f.name_level == 2:
+        fit = 22; why.append("site_name_match" if f.site_match else "name_match")
+    elif f.name_level == 1:
+        fit = 10; why.append("name_partial")
+    elif f.rel == "no_website":
+        why.append("no_website")
+    else:
+        fit = -10; why.append("other_domain")
+    if f.person:
+        fit += 15; why.append("named_match")
+    pts = MATCH_START + fit                          # named_match always counts (+15 on top)
+    if f.branch:
+        pts += 3; why.append("branch_match")
+    ev = 0
+    for lab in f.sources:
+        if lab == "website_old" and f.rel == "other":
+            continue      # the old Google-scraper crawl kept every address on the page (partners, font makers): no +5
+        if lab in QUALITY and QUALITY[lab][0] not in why:
+            why.append(QUALITY[lab][0]); ev += QUALITY[lab][1]
+    if f.contact_page:
+        ev += 5; why.append("contact_page")
+    if f.structured:
+        ev += 3; why.append("structured_data")
+    ev = min(ev, 12)
+    if len(f.families) >= 3:
+        ev += 15; why.append("all_sources_agree")
+    elif len(f.families) == 2:
+        ev += 10; why.append("sources_agree")
+    pts += min(ev, 20)
+    shared = {"third_party": -50, "shared_unrelated": 0 if f.rel == "other" else -10,
+              "shared_other_domain": -15}.get(f.share_rule, 0)
+    if f.share_rule:
+        why.append({"third_party": "third_party_shared"}.get(f.share_rule, f.share_rule))
+    if f.credit and f.rel != "match" and f.name_level < 2:      # its own name in the email: not a designer
+        shared = min(shared, -40); why.append("footer_credit")
+    pts += shared                                    # the worst sharing signal counts once
+    if f.near == "near_site_domain":
+        pts -= NEAR_PENALTY                          # probably a typo of its own domain (score() adds the reason)
+    pts = max(0, min(100, pts))
+    if f.free and not f.on_own_site and pts > FREE_OFF_SITE_MAX:
+        pts = FREE_OFF_SITE_MAX; why.append("free_not_on_site")     # only listings show it: not proven to be theirs
+    return pts, ("high" if pts >= MATCH_HIGH else "medium" if pts >= MATCH_MEDIUM else "low"), why
+
+
+def match_for(f, status, business=True):
+    """match() of a usable email; an invalid or suppressed one is not compared with the business: (0, '', [])"""
+    return (0, "", []) if status in ("invalid", "suppressed") else match(f, business)
+
+
 def score(f, dns=None, smtp="", business=True, published=True, events=()):
-    """(status, score, reasons). dns = {'status': ok | no_mx | null_mx | nxdomain | no_mail | parked | error |
-    servfail} or None (not asked yet). business = compared with a company (False: an email on its own).
-    published = a source showed it (False: typed / uploaded: at most UNPUBLISHED_MAX). smtp stays '' (not tested).
-    events = the email_events of this address (sent / hard_bounce / soft_bounce / complaint / unsubscribed)."""
+    """(status, score, reasons), rules v6 (see the module text): score = how sure we are that the MAILBOX exists.
+    dns = {'status': ok | no_mx | null_mx | nxdomain | no_mail | parked | unreachable | error | servfail,
+    'catch_all': normal | catch_all | unknown | ''} or None (not asked yet). smtp = our own mailbox check: accepted |
+    catch_all (accepted by a server that says yes to every address) | rejected | unknown (no clear answer) |
+    no_connect (no mail server reached) | '' (not tested). business = compared with a company: the reasons of match()
+    are added (its numbers come from match()). published: no effect since v6 (kept for the callers).
+    events = the email_events of this address (sent / hard_bounce / soft_bounce / complaint / unsubscribed /
+    do_not_contact)."""
     extra = ["fixed_format"] if f.changed else []
     stop = [e for e in SUPPRESS_EVENTS if e in events]
     if stop:                                     # unsubscribed / complained / do-not-contact list: never used again
@@ -738,106 +804,44 @@ def score(f, dns=None, smtp="", business=True, published=True, events=()):
     if f.hard == "no_reply":                     # a no-reply address: nobody reads it, do not contact (not invalid)
         return "suppressed", 0, ["no_reply"] + extra
     hard = f.hard or ("hard_bounce" if "hard_bounce" in events else "") or \
-        (DNS_HARD.get(dns["status"], "") if dns else "") or ("mailbox_not_found" if smtp == "rejected" else "") or \
-        ("disposable" if smtp == "disposable" else "")     # the mailbox check API says: throw-away service
+        (DNS_HARD.get(dns["status"], "") if dns else "") or ("mailbox_not_found" if smtp == "rejected" else "")
     if hard:
-        return "invalid", (0 if f.hard else 2), [hard] + extra
-    why = []
-    if business:
-        pts, fit = 40, 0
-        if f.rel == "match":
-            fit = 30; why.append("domain_match")
-        elif f.rel == "free":
-            fit = {2: 22, 1: 10}.get(f.name_level, 0)     # free mail on its own: 0, never a minus
-            why += {2: ["free_name_match"], 1: ["free_name_partial"]}.get(f.name_level, []) + ["free_email"]
-        elif f.name_level == 2:
-            fit = 22; why.append("site_name_match" if f.site_match else "name_match")
-        elif f.name_level == 1:
-            fit = 10; why.append("name_partial")
-        elif f.rel == "no_website":
-            why.append("no_website")
-        else:
-            fit = -10; why.append("other_domain")
-        if f.person:
-            fit += 15; why.append("named_match")
-        pts += fit                                       # named_match always counts (+15 on top)
-        if f.branch:
-            pts += 3; why.append("branch_match")
-        ev = 0
-        for lab in f.sources:
-            if lab == "website_old" and f.rel == "other":
-                continue      # the old Google-scraper crawl kept every address on the page (partners, font makers): no +5
-            if lab in QUALITY and QUALITY[lab][0] not in why:
-                why.append(QUALITY[lab][0]); ev += QUALITY[lab][1]
-        if f.contact_page:
-            ev += 5; why.append("contact_page")
-        if f.structured:
-            ev += 3; why.append("structured_data")
-        ev = min(ev, 12)
-        if len(f.families) >= 3:
-            ev += 15; why.append("all_sources_agree")
-        elif len(f.families) == 2:
-            ev += 10; why.append("sources_agree")
-        pts += min(ev, 20)
-        if f.random:
-            pts -= 15; why.append("random_looking")
-        shared = {"third_party": -50, "shared_unrelated": 0 if f.rel == "other" else -10,
-                  "shared_other_domain": -15}.get(f.share_rule, 0)
-        if f.share_rule:
-            why.append({"third_party": "third_party_shared"}.get(f.share_rule, f.share_rule))
-        if f.credit and f.rel != "match" and f.name_level < 2:      # its own name in the email: not a designer
-            shared = min(shared, -40); why.append("footer_credit")
-        pts += shared                                    # the worst sharing signal counts once
-        if f.kind == "role":
-            why.append("role")
-        mx_pts, a_pts = 15, -10
-    else:
-        pts = 50
-        if f.free:
-            why.append("free_email")
-        if f.kind == "role":
-            why.append("role")
-        if f.random:
-            pts -= 20; why.append("random_looking")
-        mx_pts, a_pts = 15, -5
+        return "invalid", 0, [hard] + extra
+    why = match(f, business)[2]
+    pts = POINTS["format"] + POINTS["blocklist"]
     if f.near:                                   # one edit away from its own website / a big provider: a typo?
-        pts -= NEAR_PENALTY; why.append(f.near)
-    final = True
+        why.append(f.near)
+    else:
+        pts += POINTS["spelling"]
+    if f.free and "free_email" not in why:       # flags: shown, no points
+        why.append("free_email")
+    if f.kind == "role":
+        why.append("role")
+    if f.random:
+        why.append("random_looking")
     st = dns["status"] if dns else None
     if st is None:
-        why.append("dns_not_checked"); final = False
-    elif st == "ok":
-        pts += mx_pts; why.append("mx_ok")
-    elif st == "no_mx":
-        pts += a_pts; why.append("no_mx")                # only an A / AAAA address: a warning (RFC 5321 5.1)
-    elif st == "parked":
-        why.append("parked_domain")                      # parked / for sale: mail goes to a parking company -> risky
-    else:
-        if st == "unreachable":                          # no answer on 5 runs over 14+ days: risky, never invalid
-            why.append("unreachable_domain")
-        else:
-            why.append("dns_failed"); final = False      # timeout / server failure: not a "no", asked again later
+        return "unknown", pts, why + ["dns_not_checked"] + extra
+    if st not in ("ok", "no_mx"):                # parked / unreachable: risky; timeout / server failure: unknown
+        why.append({"parked": "parked_domain", "unreachable": "unreachable_domain"}.get(st, "dns_failed"))
+        return ("risky" if st in ("parked", "unreachable") else "unknown"), pts, why + extra
+    pts += POINTS["domain"] + (POINTS["mail_server"] if st == "ok" else NO_MX_POINTS)
+    why.append("mx_ok" if st == "ok" else "no_mx")
+    if smtp in ("accepted", "catch_all", "unknown"):
+        pts += POINTS["smtp"]                    # the mail server answered our check
     if smtp == "accepted":
-        pts += 15; why.append("mailbox_ok")
+        pts += POINTS["mailbox"]; why.append("mailbox_ok")
+        if (dns.get("catch_all") or "") == "normal":
+            pts += POINTS["catch_all"]           # a made-up address on this domain was refused: the yes means something
+        else:
+            why.append("catch_all_unclear")
+        status = "verified"
     elif smtp == "catch_all":
-        pts -= 5 if business else 10; why.append("accept_all")
-    elif smtp == "unknown":
-        why.append("smtp_unknown")
-    pts = max(0, min(99, pts))
-    if business and f.free and not f.on_own_site and smtp != "accepted" and pts > FREE_OFF_SITE_MAX:
-        pts = FREE_OFF_SITE_MAX; why.append("free_not_on_site")     # only listings show it: not proven to be theirs
-    if not final:
-        status = "unknown"
+        pts += ACCEPT_ALL_POINTS; why.append("accept_all"); status = "risky"
+    elif smtp in ("unknown", "no_connect"):
+        why.append("smtp_unknown" if smtp == "unknown" else "smtp_no_connect"); status = "unknown"
     else:
-        if st == "unreachable":
-            pts = min(pts, DELIVERABLE_FROM - 1)
-        elif st == "parked":
-            pts = min(pts, PARKED_MAX)
-        status = "likely_good" if pts >= GOOD_FROM else "deliverable_unverified" if pts >= DELIVERABLE_FROM else "risky"
-    if not published and smtp != "accepted" and pts > UNPUBLISHED_MAX:   # a confirmed mailbox needs no source
-        pts = UNPUBLISHED_MAX; why.append("unpublished")
-        if status == "likely_good":
-            status = "deliverable_unverified"
+        why.append("mailbox_not_checked"); status = "unverified"
     return status, pts, why + extra
 
 
@@ -846,18 +850,20 @@ def do_not_contact(status, reasons):
     return status == "suppressed" or "hard_bounce" in (reasons or ())
 
 
-STATUS_RANK = {"likely_good": 4, "deliverable_unverified": 3, "unknown": 2, "risky": 1, "invalid": 0, "suppressed": -1}
+STATUS_RANK = {"verified": 5, "unverified": 4, "likely_good": 4, "deliverable_unverified": 4, "valid": 4, "unknown": 3,
+               "risky": 2, "invalid": 1, "suppressed": 0}
 
 
 def best(results):
-    """results: [(email, status, score, is_primary)] of one business -> the one to show first"""
-    return max(results, key=lambda r: (STATUS_RANK[r[1]], r[2], r[3])) if results else None
+    """results: [(email, status, score, is_primary[, match_score])] of one business -> the one to show first: the
+    best status, then the best fit to the business, then the higher score, then the main email"""
+    return max(results, key=lambda r: (STATUS_RANK.get(r[1], 0), r[4] if len(r) > 4 else 0, r[2], r[3])) if results else None
 
 
 # ------------------------------------------------------------------------------------------------ plain words
 # the website shows the same words (web/lib/emailCheck.ts): change both together
 REASON_TEXT = {
-    # hard fails
+    # must-pass fails, do not contact, parked domain
     "bad_format": "not a valid email address", "file_name": "a file name, not an email (logo@2x.png)",
     "glued_text": "page text stuck to the end of the address (name@site.com.auImportant): fix suggested",
     "typo_domain": "typo in the domain: fix suggested, the email is not changed", "third_party_known": "known third-party address (font maker, web host, tool)",
@@ -866,13 +872,12 @@ REASON_TEXT = {
     "null_mx": "domain says it takes no email", "no_mail_server": "domain has no mail server",
     "parked_domain": "parked / for-sale domain: risky (mail goes to a parking company)",
     "do_not_contact": "on the do-not-contact list: never email it",
-    "mailbox_api": "mailbox checked by the QuickEmailVerification API",
     "dns_broken": "the domain's DNS is broken (its name servers fail): mail cannot arrive until it is fixed", "mailbox_not_found": "mailbox does not exist (mail server said no)",
     "hard_bounce": "an email to it bounced hard (mailbox does not exist): never use it",
     "unsubscribed": "unsubscribed: never email it again", "complaint": "marked an email as spam: never email it again",
     # business link
     "domain_match": "same domain as the business website", "name_match": "email carries the business name",
-    "name_partial": "email carries part of the business name", "site_name_match": "email carries the business website's name", "free_email": "free email (Gmail, Outlook, Bigpond...): no points lost for that",
+    "name_partial": "email carries part of the business name", "site_name_match": "email carries the business website's name", "free_email": "free email (Gmail, Outlook, Bigpond...): shown, no points lost",
     "free_name_match": "free email with the business name in it", "free_name_partial": "free email with part of the business name",
     "no_website": "business has no website to compare with", "other_domain": "domain is not the business website",
     # evidence
@@ -884,8 +889,8 @@ REASON_TEXT = {
     "all_sources_agree": "the same email in Overture, Google and the website",
     "contact_page": "found on the site's contact / about page", "structured_data": "in the site's structured data (JSON-LD)",
     "footer_credit": "in 'site by / designed by / powered by' text: the web designer's address",
-    "branch_match": "carries the branch / suburb name", "random_looking": "looks random or auto-made",
-    "role": "role address (info@, admin@, reception@)",
+    "branch_match": "carries the branch / suburb name", "random_looking": "looks random or auto-made: shown, no points lost",
+    "role": "role address (info@, admin@, reception@): shown, no points lost",
     # shared
     "third_party_shared": "same email on 3+ unrelated businesses (designer, agency, booking tool)",
     "shared_unrelated": "also used by an unrelated business", "shared_other_domain": "shared by many listings on a domain that is not theirs",
@@ -896,11 +901,15 @@ REASON_TEXT = {
     "dns_not_checked": "domain not checked yet",
     "dns_failed": "DNS gave no answer (timeout or server failure): not a 'no', asked again after 12 hours",
     "unreachable_domain": "domain gave no DNS answer on 5 runs in a row over 14+ days: risky (never invalid), asked again every 30 days",
-    "mailbox_ok": "mail server confirmed the mailbox", "accept_all": "mail server says yes to every address",
-    "smtp_unknown": "mail server gave no clear answer", "fixed_format": "cleaned (spaces, mailto:, dots removed)",
-    "mailbox_not_checked": "the domain takes mail, but this exact mailbox was not checked (port 25 is closed here): it may not exist",
-    "unpublished": "typed or uploaded, no source shows it: at most 'deliverable, not verified'",
-    "free_not_on_site": "free email (gmail etc.) not found on the business's own website, only in listings: at most 'deliverable, not verified'",
+    "mailbox_ok": "the mail server accepted this mailbox (our own check, no email sent)",
+    "accept_all": "mail server says yes to every address: the mailbox cannot be confirmed",
+    "catch_all_unclear": "mailbox accepted; the test with a made-up address gave no clear answer",
+    "smtp_unknown": "mail server gave no clear answer (busy, greylisting or blocked us): asked again later",
+    "smtp_no_connect": "could not reach the domain's mail server: asked again later",
+    "fixed_format": "cleaned (spaces, mailto:, dots removed)",
+    "mailbox_not_checked": "the domain takes mail, but the mailbox itself was not tested: it may not exist",
+    "unpublished": "typed or uploaded, no source shows it (old rules)",
+    "free_not_on_site": "free email (gmail etc.) not found on the business's own website, only in listings: business match at most medium",
     "near_site_domain": "domain is one letter away from the business website's domain: probably a typo (fix suggested)",
     "near_provider_domain": "domain is one letter away from a big email provider (gmail.com, outlook.com...): probably a typo (fix suggested)",
 }
@@ -917,47 +926,55 @@ def explain(reasons):
 
 HARD = ("bad_format", "file_name", "glued_text", "typo_domain", "third_party_known", "disposable", "placeholder",
         "domain_not_found", "null_mx", "no_mail_server", "mailbox_not_found", "hard_bounce")
-_WORST = ("do_not_contact", "unsubscribed", "complaint", "no_reply", "parked_domain", "third_party_shared", "footer_credit", "near_site_domain", "near_provider_domain", "unreachable_domain", "free_not_on_site", "dns_broken", "no_mx", "shared_unrelated", "shared_other_domain", "random_looking", "other_domain",
-          "dns_failed", "dns_not_checked", "unpublished", "no_website", "free_email")
-
-
-_NEUTRAL = ("free_email", "no_website")       # shown, but they cost no points
-_GOOD = ("domain_match", "name_match", "site_name_match", "free_name_match", "named_match", "all_sources_agree",
-         "official_listing", "sources_agree", "contact_page", "found_on_website", "name_partial", "free_name_partial",
-         "person_match", "two_sources", "structured_data", "facebook_page", "branch_match", "mailbox_ok", "mx_ok")
+_WORST = ("do_not_contact", "unsubscribed", "complaint", "no_reply", "accept_all", "parked_domain", "third_party_shared",
+          "footer_credit", "near_site_domain", "near_provider_domain", "unreachable_domain", "free_not_on_site",
+          "dns_broken", "no_mx", "shared_unrelated", "shared_other_domain", "other_domain", "dns_failed",
+          "dns_not_checked", "smtp_no_connect", "smtp_unknown", "random_looking", "unpublished", "no_website",
+          "free_email", "role")
+_NEUTRAL = ("free_email", "no_website", "random_looking", "role")     # shown, but they cost no points
+_GOOD = ("mailbox_ok", "domain_match", "name_match", "site_name_match", "free_name_match", "named_match",
+         "all_sources_agree", "official_listing", "sources_agree", "contact_page", "found_on_website", "name_partial",
+         "free_name_partial", "person_match", "two_sources", "structured_data", "facebook_page", "branch_match")
+_FIRST = {"verified": ("mailbox_ok",), "risky": ("accept_all", "parked_domain", "unreachable_domain"),
+          "unknown": ("dns_failed", "dns_not_checked", "smtp_no_connect", "smtp_unknown")}
 
 
 def main_reason(reasons, status="", business=True):
-    """the one reason to show first: the hard fail; for a likely good email its strongest plus; for an unknown one the
-    DNS problem; for a deliverable one a real minus, else (business email) what it lacks (free email / no website),
-    else its strongest plus; else the biggest minus. business=False: a typed / uploaded email on its own"""
+    """the one reason to show first: the hard fail or the do-not-contact reason; verified: the mailbox; risky / unknown:
+    why; unverified: a real minus, else (a company's email) its strongest fit to the business, else (an email on its
+    own, business=False) 'mailbox not checked'"""
     if not reasons:
         return ""
-    if reasons[0] in HARD:
+    if reasons[0] in HARD or reasons[0] in DNC_REASONS:
         return reasons[0]
-    if status in ("likely_good", "valid"):
-        return next((r for r in _GOOD if r in reasons), reasons[0])
-    if status == "unknown":
-        return next((r for r in ("dns_failed", "dns_not_checked", "mailbox_not_checked") if r in reasons), reasons[0])
-    if status == "deliverable_unverified":       # a real minus if there is one, else its strongest plus
-        minus = next((r for r in _WORST if r in reasons and r not in _NEUTRAL), None)
-        lacks = next((r for r in _NEUTRAL if r in reasons), None) if business else None
-        return minus or lacks or next((r for r in _GOOD if r in reasons), reasons[0])
-    return next((r for r in _WORST if r in reasons), reasons[0])
+    first = next((r for r in _FIRST.get(status, ()) if r in reasons), None)
+    if first:
+        return first
+    minus = next((r for r in _WORST if r in reasons and r not in _NEUTRAL), None)
+    if status in ("unverified",) + OLD_STATUSES:
+        if minus:
+            return minus
+        if not business:
+            return "mailbox_not_checked" if "mailbox_not_checked" in reasons else reasons[0]
+        return next((r for r in _GOOD + _NEUTRAL if r in reasons), reasons[0])
+    return minus or next((r for r in _WORST if r in reasons), reasons[0])
 
 
 # ------------------------------------------------------------------------------------------------ steps
-# Every email goes through these steps, in this order. The website shows each one as passed / warning / failed
-# (web/lib/emailSteps.ts has the same rules: change both together). The first 7 must pass (a fail there = invalid,
-# and the steps after it are "not reached"); the last 3 only add or take away points.
-STEPS = ("format", "spelling", "blocklist", "template", "domain", "mail_server", "mailbox", "looks_real", "business", "shared")
+# Every email goes through these steps, in this order. The website shows each one as passed / warning / failed, with
+# its points (web/lib/emailSteps.ts has the same rules: change both together). A fail in the first 7 = invalid (the
+# steps after it are "not reached"); catch_all only adds points; looks_real is shown without points; business and
+# shared make up the separate business match.
+STEPS = ("format", "spelling", "blocklist", "domain", "mail_server", "smtp", "mailbox", "catch_all", "looks_real",
+         "business", "shared")
 STEP_STATES = ("pass", "warn", "fail", "unknown", "skip", "off", "wait")
-STEP_OF_HARD = {"bad_format": "format", "file_name": "format", "glued_text": "format", "typo_domain": "spelling", "third_party_known": "blocklist",
-                "disposable": "blocklist", "placeholder": "template", "domain_not_found": "domain",
-                "null_mx": "mail_server", "no_mail_server": "mail_server",
+STEP_OF_HARD = {"bad_format": "format", "file_name": "format", "glued_text": "format", "typo_domain": "spelling",
+                "third_party_known": "blocklist", "disposable": "blocklist", "placeholder": "blocklist",
+                "domain_not_found": "domain", "null_mx": "mail_server", "no_mail_server": "mail_server",
                 "mailbox_not_found": "mailbox", "hard_bounce": "mailbox"}
 _BIZ_PASS = {"domain_match", "name_match", "site_name_match", "free_name_match", "named_match"}
 _BIZ_WARN = {"name_partial", "free_name_partial", "other_domain", "no_website", "free_email"}
+_SMTP_TALKED = {"mailbox_ok", "accept_all", "smtp_unknown", "catch_all_unclear", "mailbox_not_found"}
 
 
 def steps(reasons, business=True):
@@ -983,16 +1000,22 @@ def steps(reasons, business=True):
 def _step_state(s, r, business, hard_later):
     if s == "spelling":                               # a hard fail is handled in steps(); a near-miss domain warns
         return "warn" if r & {"near_site_domain", "near_provider_domain"} else "pass"
-    if s in ("format", "blocklist", "template"):
+    if s in ("format", "blocklist"):
         return "pass"                                 # these fail only as a hard fail (handled in steps())
     if s == "domain":
-        return ("warn" if "parked_domain" in r else "pass" if hard_later or r & {"mx_ok", "no_mx"} else "fail" if "dns_broken" in r
-                else "warn" if "unreachable_domain" in r else "unknown" if "dns_failed" in r else "wait")
+        return ("warn" if r & {"parked_domain", "unreachable_domain"} else "pass" if hard_later or r & {"mx_ok", "no_mx"}
+                else "fail" if "dns_broken" in r else "unknown" if "dns_failed" in r else "wait")
     if s == "mail_server":
-        return ("warn" if "parked_domain" in r else "pass" if hard_later or "mx_ok" in r else "warn" if "no_mx" in r else "skip" if "dns_broken" in r
-                else "unknown" if r & {"dns_failed", "unreachable_domain"} else "wait")
+        return ("warn" if "parked_domain" in r else "pass" if hard_later or "mx_ok" in r else "warn" if "no_mx" in r
+                else "skip" if "dns_broken" in r else "unknown" if r & {"dns_failed", "unreachable_domain"} else "wait")
+    if s == "smtp":
+        return "pass" if r & _SMTP_TALKED else "unknown" if "smtp_no_connect" in r else "off"
     if s == "mailbox":
-        return "pass" if "mailbox_ok" in r else "warn" if "accept_all" in r else "unknown" if "smtp_unknown" in r else "off"
+        return ("pass" if "mailbox_ok" in r else "warn" if "accept_all" in r
+                else "unknown" if r & {"smtp_unknown", "smtp_no_connect"} else "off")
+    if s == "catch_all":
+        return ("unknown" if "catch_all_unclear" in r else "pass" if "mailbox_ok" in r else "warn" if "accept_all" in r
+                else "off")
     if s == "looks_real":
         return "warn" if "random_looking" in r else "pass"
     if not business:

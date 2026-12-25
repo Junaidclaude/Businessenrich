@@ -9,12 +9,12 @@ import {
 } from "@/lib/emailSteps";
 import { stopEmailCheck, stopVerifyJob } from "../actions";
 import { JobPill, OfflineNote, Pager, ReasonChip, StackBar, StatusBadge, btnGhost, card, n, one, pct, td, th, when } from "./ui";
-import { ScoreCell, StateLegend, StepDots, StepDotsHead, StepFunnel, Stepper } from "./steps";
+import { MatchCell, ScoreCell, StateLegend, StepDots, StepDotsHead, StepFunnel, Stepper } from "./steps";
 import ScoringGuide from "./ScoringGuide";
 
 // Admin > Email verifier > How it works: one check (a typed email, a list, chosen companies or a full check),
 // its stages live (in line → read → rules → domain lookup → mailbox → score → save), how many emails passed /
-// got a warning / failed each of the 10 steps, and every email with its 10 step marks.
+// got a warning / failed each of the 11 steps, and every email with its 11 step marks, score and business match.
 
 type SP = Record<string, string | string[] | undefined>;
 const PAGE = 25;
@@ -30,12 +30,12 @@ type Entry = {
 };
 type Row = {
   key: string; pos?: number; company?: string; email: string; status: string; score: number; reasons: string[]; business: boolean;
-  pending: boolean; suggestion: string; domain: string; mx: string; prev?: string; rel?: string;
+  pending: boolean; suggestion: string; domain: string; mx: string; prev?: string; rel?: string; match: string; matchScore: number;
 };
 type CheckRow = {
   id: number; business_id: number; email: string; email_raw: string; status: string; score: number; reasons: string[] | null;
   suggestion: string; domain: string; mx_provider: string; prev_status: string | null; domain_rel: string;
-  businesses: { name: string } | { name: string }[] | null;
+  business_match: string; match_score: number; businesses: { name: string } | { name: string }[] | null;
 };
 
 const SOURCE: Record<string, string> = { worker: "automatic", web: "from this page", cli: "from the PC" };
@@ -102,12 +102,15 @@ export default async function StepsTab({ supabase, sp, online }: { supabase: Sup
   const total = tally ? Object.values(tally.format ?? {}).reduce((a, b) => a + (b ?? 0), 0) : 0;
   const reached = total - (tally?.looks_real?.skip ?? 0);
   const cnt = (k: string) => Number(sel?.counts?.[k] ?? 0);
-  const STATUSES = ["likely_good", "deliverable_unverified", "risky", "invalid", "unknown", "valid"];   // valid: old rules
-  const stTotal = STATUSES.reduce((a, k) => a + cnt(k), 0);
-  // step 9 warns when a free email is not on the company's own website, or when nothing ties the email to the company
-  const bizWarn = (items: boolean) => `reasons.ov.{free_not_on_site},and(reasons.ov.{${BIZ_WARN.join(",")}},` +
+  const STATUSES = ["verified", "unverified", "risky", "invalid", "suppressed", "unknown"];
+  const old = cnt("likely_good") + cnt("deliverable_unverified") + cnt("valid");   // checked with older rules
+  const stTotal = STATUSES.reduce((a, k) => a + cnt(k), 0) + old;
+  // step 10 warns when a free email is not on the company's own website, the domain is one letter away from the
+  // website's, or nothing ties the email to the company
+  const bizWarn = (items: boolean) => `reasons.ov.{free_not_on_site,near_site_domain},and(reasons.ov.{${BIZ_WARN.join(",")}},` +
     `reasons.not.ov.{${BIZ_PASS.join(",")}}${items ? ",or(company.neq.,website.neq.)" : ""})`;
-  const unknownOf = (key: string) => key === "mailbox" ? ["smtp_unknown"] : key === "mail_server" ? ["dns_failed", "unreachable_domain"] : ["dns_failed"];
+  const unknownOf = (key: string) => key === "smtp" ? ["smtp_no_connect"] : key === "mailbox" ? ["smtp_unknown", "smtp_no_connect"]
+    : key === "catch_all" ? ["catch_all_unclear"] : key === "mail_server" ? ["dns_failed", "unreachable_domain"] : ["dns_failed"];
 
   // ---- the emails of this check (a list: its items; companies / full check: the results saved while it ran)
   let rows: Row[] = [], rowTotal = 0, rowErr = "";
@@ -123,13 +126,14 @@ export default async function StepsTab({ supabase, sp, online }: { supabase: Sup
       rows = ((data ?? []) as unknown as VerifyItem[]).map((x) => ({
         key: String(x.id), pos: x.pos, email: x.email || x.email_raw, status: x.status, score: x.score, reasons: x.reasons ?? [],
         business: !!(x.company || x.website), pending: x.status === "pending", suggestion: x.suggestion, domain: x.domain,
-        mx: x.mx_provider, company: [x.company, x.website].filter(Boolean).join(" · "),
+        mx: x.mx_provider, company: [x.company, x.website].filter(Boolean).join(" · "), match: x.business_match, matchScore: x.match_score,
       }));
     } else {
       const from = new Date(Date.parse(sel.started_at ?? sel.created_at) - 5000).toISOString();
       const to = new Date((sel.finished_at ? Date.parse(sel.finished_at) : Date.now()) + 5000).toISOString();
       let q = supabase.from("email_checks")
-        .select("id, business_id, email, email_raw, status, score, reasons, suggestion, domain, mx_provider, prev_status, domain_rel, businesses(name)", { count: "exact" })
+        .select("id, business_id, email, email_raw, status, score, reasons, suggestion, domain, mx_provider, prev_status, domain_rel, " +
+          "business_match, match_score, businesses(name)", { count: "exact" })
         .eq("is_current", true).gte("checked_at", from).lte("checked_at", to);
       if (filter?.state === "fail") q = q.overlaps("reasons", filter.def.fail);
       if (filter?.state === "warn") q = filter.def.key === "business" ? q.or(bizWarn(false)) : q.overlaps("reasons", filter.def.warn);
@@ -143,6 +147,7 @@ export default async function StepsTab({ supabase, sp, online }: { supabase: Sup
           key: String(x.id), email: x.email || x.email_raw, status: x.status, score: x.score, reasons: x.reasons ?? [], business: true,
           pending: false, suggestion: x.suggestion, domain: x.domain, mx: x.mx_provider, company: b?.name ?? `#${x.business_id}`,
           prev: x.prev_status && x.prev_status !== x.status ? x.prev_status : undefined, rel: x.domain_rel,
+          match: x.business_match, matchScore: x.match_score,
         };
       });
     }
@@ -231,14 +236,15 @@ export default async function StepsTab({ supabase, sp, online }: { supabase: Sup
                     <div className="flex items-center gap-2 text-sm text-slate-700">
                       <b className="tabular-nums text-slate-900">{n(total)}</b> emails
                       <span className="text-slate-300" aria-hidden="true">→</span>
-                      <b className="tabular-nums text-slate-900">{n(reached)}</b> passed steps 1–7 ({pct(reached, total)})
+                      <b className="tabular-nums text-slate-900">{n(reached)}</b> passed the must-pass steps ({pct(reached, total)})
                     </div>
                     {stTotal > 0 && (
                       <div className="flex min-w-0 items-center gap-3">
-                        <div className="flex-1"><StackBar total={stTotal} parts={STATUSES.map((k) => ({ key: k, value: cnt(k) }))} /></div>
+                        <div className="flex-1"><StackBar total={stTotal} parts={[...STATUSES.map((k) => ({ key: k, value: cnt(k) })), { key: "old", value: old }]} /></div>
                         <span className="shrink-0 text-xs tabular-nums text-slate-600">
-                          ✓ {n(cnt("likely_good"))} likely good · ✉ {n(cnt("deliverable_unverified"))} deliverable · ! {n(cnt("risky"))} risky · ✕ {n(cnt("invalid"))} invalid
-                          {cnt("unknown") ? ` · ? ${n(cnt("unknown"))} unknown` : ""}{cnt("valid") ? ` · ${n(cnt("valid"))} valid (old rules)` : ""}
+                          ✓ {n(cnt("verified"))} verified · ✉ {n(cnt("unverified"))} unverified · ! {n(cnt("risky"))} risky · ✕ {n(cnt("invalid"))} invalid
+                          {cnt("unknown") ? ` · ? ${n(cnt("unknown"))} unknown` : ""}{cnt("suppressed") ? ` · ⊘ ${n(cnt("suppressed"))} do not contact` : ""}
+                          {old ? ` · ${n(old)} older rules` : ""}
                         </span>
                       </div>
                     )}
@@ -281,12 +287,13 @@ export default async function StepsTab({ supabase, sp, online }: { supabase: Sup
                           <th className={th}><div className="mb-0.5">Steps</div><StepDotsHead /></th>
                           <th className={th}>Status</th>
                           <th className={th}>Score</th>
+                          <th className={th}>Match</th>
                           <th className={th}>Why</th>
                         </tr>
                       </thead>
                       <tbody>
                         {rows.length === 0 && (
-                          <tr><td colSpan={6} className="px-4 py-10 text-center text-sm text-slate-500">
+                          <tr><td colSpan={7} className="px-4 py-10 text-center text-sm text-slate-500">
                             {filter ? "No email here." : emailsJob ? "No email yet." : live ? "Results show here when this check saves them (stage Save)." : "This check saved no new or changed result: every email had the same answer as before."}
                           </td></tr>
                         )}
@@ -303,7 +310,8 @@ export default async function StepsTab({ supabase, sp, online }: { supabase: Sup
                               <StatusBadge s={r.status} tested={mailboxTested(r.reasons)} />
                               {r.prev && <div className="mt-0.5 text-[11px] text-slate-400">was {r.prev}</div>}
                             </td>
-                            <td className={`${td} tabular-nums text-slate-800`}><ScoreCell score={r.score} reasons={r.reasons} business={r.business} rel={r.rel} pending={r.pending} status={r.status} /></td>
+                            <td className={`${td} tabular-nums text-slate-800`}><ScoreCell score={r.score} reasons={r.reasons} pending={r.pending} status={r.status} /></td>
+                            <td className={td}>{r.pending ? "" : <MatchCell match={r.match} score={r.matchScore} reasons={r.reasons} rel={r.rel} />}</td>
                             <td className={`${td} max-w-[260px]`}><ReasonChip code={mainReason(r.reasons, r.status, r.business)} /></td>
                           </tr>
                         ))}

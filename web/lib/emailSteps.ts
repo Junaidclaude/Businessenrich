@@ -1,72 +1,97 @@
-// The steps every email goes through, and whether it passed each one.
-// Same rules as steps() in engine/email_rules.py: change both together (a test compares them).
-// No imports, so it also runs in plain Node for that test.
+// The steps every email goes through, and whether it passed each one (rules v6).
+// Same rules as steps(), score() and match() in engine/email_rules.py: change both together.
+// No imports, so it also runs in plain Node (to compare it with the engine).
 
 export type StepKey =
-  | "format" | "spelling" | "blocklist" | "template" | "domain" | "mail_server" | "mailbox" | "looks_real" | "business" | "shared";
+  | "format" | "spelling" | "blocklist" | "domain" | "mail_server" | "smtp" | "mailbox" | "catch_all" | "looks_real"
+  | "business" | "shared";
 export type StepState = "pass" | "warn" | "fail" | "unknown" | "skip" | "off" | "wait";
 
 export type StepDef = {
-  key: StepKey; n: number; label: string; what: string; group: "gate" | "score";
+  key: StepKey; n: number; label: string; what: string;
+  /** score = steps 1-8, each adds the points it proves; extra = no score points (a flag, the business match) */
+  group: "score" | "extra";
+  /** what the step adds, in short */
+  pts: string;
   /** the reasons that make this step fail / warn (to list those emails) */
   fail: string[]; warn: string[];
 };
 
-/** 1–7 must pass (a fail = invalid, the later steps are not reached); 8–10 only add or take away points */
+/** what each test proves (POINTS in engine/email_rules.py): together 100 */
+export const POINTS = { format: 5, spelling: 5, blocklist: 5, domain: 5, mail_server: 10, smtp: 10, mailbox: 50, catch_all: 10 } as const;
+export const NO_MX_POINTS = 5;          // only an A / AAAA address: mail may still arrive
+export const ACCEPT_ALL_POINTS = 10;    // "accepted" by a server that says yes to every address: proves little
+
+/** A fail in 1–5 or 7 = invalid (the later steps are not reached); 6 and 8 only add points; 9 is a flag; 10–11 make
+ *  the business match, which never changes the score */
 export const STEPS: StepDef[] = [
-  { key: "format", n: 1, label: "Format", group: "gate", what: "a real email address: name@domain.ending, not a file name or page text stuck to it",
+  { key: "format", n: 1, label: "Format", group: "score", pts: "+5",
+    what: "a real email address: name@domain.ending, not a file name or page text stuck to it",
     fail: ["bad_format", "file_name", "glued_text"], warn: [] },
-  { key: "spelling", n: 2, label: "Spelling", group: "gate", what: "the domain is not misspelt (gmial.com, gmail.con): a fix is suggested, never made. One letter away from the company website's domain or a big provider (bigpnd.com) = a warning, −25",
+  { key: "spelling", n: 2, label: "Spelling", group: "score", pts: "+5",
+    what: "the domain is not misspelt (gmial.com, gmail.con = invalid; a fix is suggested, never made). One letter away from the company website's domain or a big provider (bigpnd.com) = a warning and 0 points",
     fail: ["typo_domain"], warn: ["near_site_domain", "near_provider_domain"] },
-  { key: "blocklist", n: 3, label: "Blocklists", group: "gate", what: "not a throw-away service (mailinator) or a known tool / web-host address",
-    fail: ["third_party_known", "disposable"], warn: [] },
-  { key: "template", n: 4, label: "Not a template", group: "gate", what: "not a website-template address (example@, your@). A no-reply address (noreply@) is not invalid: it is marked “do not contact”",
-    fail: ["placeholder"], warn: [] },
-  { key: "domain", n: 5, label: "Domain works", group: "gate",
-    what: "the domain exists. A parked / for-sale domain = a warning (risky, at most 49). No DNS answer is not a “no”: asked again after 12 hours; no answer on 5 runs over 14+ days = unreachable (risky)",
+  { key: "blocklist", n: 3, label: "Blocklists", group: "score", pts: "+5",
+    what: "not a throw-away service (12,700+ domains), a website-template address (example@, your@) or a known tool / web-host address. A no-reply address is not invalid: it is marked “do not contact”",
+    fail: ["third_party_known", "disposable", "placeholder"], warn: [] },
+  { key: "domain", n: 4, label: "Domain works", group: "score", pts: "+5",
+    what: "the domain exists. A parked / for-sale domain = risky. No DNS answer is not a “no”: asked again after 12 hours; no answer on 5 runs over 14+ days = unreachable (risky)",
     fail: ["domain_not_found", "dns_broken"], warn: ["unreachable_domain", "parked_domain"] },
-  { key: "mail_server", n: 6, label: "Mail server", group: "gate",
-    what: "the domain takes email: an MX record (only an A / AAAA address = a warning, mail may still arrive)",
+  { key: "mail_server", n: 5, label: "Mail server", group: "score", pts: "+10",
+    what: "the domain takes email: an MX record (only an A / AAAA address = a warning and +5: mail may still arrive). A null MX or no mail server at all = invalid",
     fail: ["null_mx", "no_mail_server"], warn: ["no_mx", "parked_domain"] },
-  { key: "mailbox", n: 7, label: "Mailbox", group: "gate", what: "the mailbox exists: checked by the QuickEmailVerification API for the best emails (100 a day, the rest waits in a queue). Catch-all server = a warning. An email to it that bounced hard = failed",
+  { key: "smtp", n: 6, label: "Server answered", group: "score", pts: "+10",
+    what: "our own mail server check (SMTP, no email is sent) reached the domain's mail server and it answered. Off for now: it needs a server with port 25 open",
+    fail: [], warn: [] },
+  { key: "mailbox", n: 7, label: "Mailbox", group: "score", pts: "+50",
+    what: "the mail server accepted this exact mailbox (a server that says yes to every address: +10 and risky). The server said it does not exist, or an email to it bounced hard = invalid",
     fail: ["mailbox_not_found", "hard_bounce"], warn: ["accept_all"] },
-  { key: "looks_real", n: 8, label: "Looks real", group: "score", what: "not a random or auto-made address (xk7qz9@)",
+  { key: "catch_all", n: 8, label: "Not accept-all", group: "score", pts: "+10",
+    what: "a made-up address on the same domain was refused, so the server's yes to this mailbox means something",
+    fail: [], warn: ["accept_all"] },
+  { key: "looks_real", n: 9, label: "Looks real", group: "extra", pts: "flag",
+    what: "not a random or auto-made address (xk7qz9@): shown as a warning, no points lost",
     fail: [], warn: ["random_looking"] },
-  { key: "business", n: 9, label: "Fits the company", group: "score",
+  { key: "business", n: 10, label: "Fits the company", group: "extra", pts: "match",
     what: "same domain as the website, or the company name / a person's name from its site in the email; free mail (gmail…) only counts fully when it is on the company's own website",
     fail: [], warn: ["free_not_on_site", "near_site_domain", "name_partial", "free_name_partial", "other_domain", "no_website", "free_email"] },
-  { key: "shared", n: 10, label: "Not shared", group: "score",
+  { key: "shared", n: 11, label: "Not shared", group: "extra", pts: "match",
     what: "not the same address on unrelated companies (designer, agency, booking tool), and not a “site by …” web-designer credit",
     fail: ["third_party_shared", "footer_credit"], warn: ["shared_unrelated", "shared_other_domain"] },
 ];
 
 const STEP_OF_HARD: Record<string, StepKey> = {
   bad_format: "format", file_name: "format", glued_text: "format", typo_domain: "spelling", third_party_known: "blocklist",
-  disposable: "blocklist", placeholder: "template", domain_not_found: "domain",
+  disposable: "blocklist", placeholder: "blocklist", domain_not_found: "domain",
   null_mx: "mail_server", no_mail_server: "mail_server", mailbox_not_found: "mailbox", hard_bounce: "mailbox",
 };
 /** do not contact (status suppressed: no-reply, unsubscribed, complaint, do-not-contact list): every step is "not reached" */
 export const SUPPRESS_EVENTS = ["unsubscribed", "complaint", "do_not_contact", "no_reply"];
 const NEAR = ["near_site_domain", "near_provider_domain"];
-export const NEAR_PENALTY = 25;
 export const BIZ_PASS = ["domain_match", "name_match", "site_name_match", "free_name_match", "named_match"];
 export const BIZ_WARN = ["name_partial", "free_name_partial", "other_domain", "no_website", "free_email"];
+/** reasons that mean our mail server check got an answer from the server */
+const SMTP_TALKED = ["mailbox_ok", "accept_all", "smtp_unknown", "catch_all_unclear", "mailbox_not_found"];
 
 function state(s: StepKey, r: Set<string>, business: boolean, hardLater: boolean): StepState {
   const has = (...k: string[]) => k.some((x) => r.has(x));
   switch (s) {
     case "spelling":
       return has(...NEAR) ? "warn" : "pass";   // a hard fail is handled in stepStates; a near-miss domain warns
-    case "format": case "blocklist": case "template":
+    case "format": case "blocklist":
       return "pass";                     // these fail only as a hard fail (handled in stepStates)
     case "domain":
-      return has("parked_domain") ? "warn" : hardLater || has("mx_ok", "no_mx") ? "pass" : has("dns_broken") ? "fail" : has("unreachable_domain") ? "warn"
-        : has("dns_failed") ? "unknown" : "wait";
+      return has("parked_domain", "unreachable_domain") ? "warn" : hardLater || has("mx_ok", "no_mx") ? "pass"
+        : has("dns_broken") ? "fail" : has("dns_failed") ? "unknown" : "wait";
     case "mail_server":
       return has("parked_domain") ? "warn" : hardLater || has("mx_ok") ? "pass" : has("no_mx") ? "warn" : has("dns_broken") ? "skip"
         : has("dns_failed", "unreachable_domain") ? "unknown" : "wait";
+    case "smtp":
+      return has(...SMTP_TALKED) ? "pass" : has("smtp_no_connect") ? "unknown" : "off";
     case "mailbox":
-      return has("mailbox_ok") ? "pass" : has("accept_all") ? "warn" : has("smtp_unknown") ? "unknown" : "off";
+      return has("mailbox_ok") ? "pass" : has("accept_all") ? "warn" : has("smtp_unknown", "smtp_no_connect") ? "unknown" : "off";
+    case "catch_all":
+      return has("catch_all_unclear") ? "unknown" : has("mailbox_ok") ? "pass" : has("accept_all") ? "warn" : "off";
     case "looks_real":
       return has("random_looking") ? "warn" : "pass";
     case "business":
@@ -117,7 +142,7 @@ export function tally(rows: { reasons: string[] | null; business: boolean; pendi
 }
 
 export const STATE_TEXT: Record<StepState, string> = {
-  pass: "passed", warn: "warning", fail: "failed", unknown: "lookup failed", skip: "not reached", off: "not tested", wait: "waiting",
+  pass: "passed", warn: "warning", fail: "failed", unknown: "no clear answer", skip: "not reached", off: "not tested", wait: "waiting",
 };
 export const STATE_ICON: Record<StepState, string> = { pass: "✓", warn: "!", fail: "✕", unknown: "?", skip: "–", off: "○", wait: "…" };
 /** chip colours: status colours always come with the icon and the word */
@@ -141,10 +166,10 @@ export type PhaseKey = "queue" | "read" | "rules" | "dns" | "mailbox" | "score" 
 export const PHASES: { key: PhaseKey; label: string; what: string }[] = [
   { key: "queue", label: "In line", what: "waiting for the email checker on your PC" },
   { key: "read", label: "Read", what: "read the emails (and their companies)" },
-  { key: "rules", label: "Rules", what: "steps 1–4 and 8–10: format, spelling, blocklists, templates, company match (no internet needed)" },
-  { key: "dns", label: "Domain lookup", what: "steps 5–6: ask DNS whether each domain exists and has a mail server" },
-  { key: "mailbox", label: "Mailbox", what: "step 7: ask the mail server about the exact address (off: port 25 is closed)" },
-  { key: "score", label: "Score", what: "add up the points: likely good 70+, deliverable 50–69, risky below 50 (invalid = a must-pass step failed)" },
+  { key: "rules", label: "Rules", what: "steps 1–3 and 9–11: format, spelling, blocklists, looks real, company match (no internet needed)" },
+  { key: "dns", label: "Domain lookup", what: "steps 4–5: ask DNS whether each domain exists and has a mail server" },
+  { key: "mailbox", label: "Mailbox", what: "steps 6–8: ask the domain's mail server about the exact address (our own check, no email sent; off until it runs on a server with port 25 open)" },
+  { key: "score", label: "Score", what: "add up the points (verified only when the mail server accepted the mailbox) and the business match" },
   { key: "save", label: "Save", what: "write the results to the database" },
 ];
 
@@ -162,98 +187,112 @@ export function phaseOf(step: string | null | undefined, status: string): number
   return 1;
 }
 
-// ------------------------------------------------------------------------------------------------ how the score was made
-// The points of score() in engine/email_rules.py (rules v4), rebuilt from the reasons (a test checks that the lines
-// add up to the saved score for every email in the database).
+// ------------------------------------------------------------------------------------------------ how the numbers were made
+// score() and match() of engine/email_rules.py (rules v6), rebuilt from the reasons. When the lines do not give the
+// saved number, the email was checked with older rules.
 export type ScoreLine = { label: string; pts: number | null; step?: StepKey; note?: string };
-/** old = checked with the old rules (before rules v2): the lines cannot be rebuilt, total = the saved score */
+/** old = checked with older rules: the lines cannot be rebuilt, total = the saved number */
 export type ScoreBreakdown = { lines: ScoreLine[]; total: number; old?: boolean };
 
-/** hard fails found online (DNS, mail server, a hard bounce) score 2; the offline ones 0 */
-const DNS_HARD = ["domain_not_found", "null_mx", "no_mail_server", "mailbox_not_found", "hard_bounce"];
-export const GOOD_FROM = 70;            // likely good 70+
-export const DELIVERABLE_FROM = 50;     // deliverable, not verified 50–69; risky below
-export const UNPUBLISHED_MAX = 69;      // typed / uploaded and no source shows it
-export const FREE_OFF_SITE_MAX = 69;    // free mail not on the company's own website
-export const PARKED_MAX = 49;           // parked / for-sale domain: risky
-export const SCORE_BANDS = "likely good 70+, deliverable 50–69, risky below 50";
+export const SCORE_BANDS = "verified 80–100 · unverified up to 30";
+export const MATCH_START = 55;          // a company's email starts here
+export const MATCH_HIGH = 70;           // business match high 70+
+export const MATCH_MEDIUM = 50;         // medium 50–69, low below
+export const FREE_OFF_SITE_MAX = 69;    // free mail not on the company's own website: at most medium
+export const NEAR_PENALTY = 25;         // one letter away from the company website's domain
+export const MATCH_BANDS = `high ${MATCH_HIGH}+ · medium ${MATCH_MEDIUM}–${MATCH_HIGH - 1} · low below ${MATCH_MEDIUM}`;
+const OLD_RULES = "Checked with older rules: check it again to see how this number is made";
 
-/** rel = how the email's domain relates to the company website (email_checks.domain_rel): "other" changes one rule.
- *  saved = the score in the database: if the rebuilt lines do not give it, it was made with the old rules */
-export function scoreBreakdown(reasons: string[] | null | undefined, business: boolean, rel = "", saved?: number): ScoreBreakdown {
+const oldRules = (lines: ScoreLine[], total: number, saved?: number | null): ScoreBreakdown =>
+  saved !== undefined && saved !== null && saved !== total ? { lines: [{ label: OLD_RULES, pts: null }], total: saved, old: true } : { lines, total };
+
+/** the score: how sure we are that the mailbox exists (the same for a company's email and a typed one).
+ *  saved = the score in the database */
+export function scoreBreakdown(reasons: string[] | null | undefined, saved?: number | null): ScoreBreakdown {
   const list = reasons ?? [];
   const r = new Set(list);
-  const has = (k: string) => r.has(k);
+  const has = (...k: string[]) => k.some((x) => r.has(x));
   if (list.length && SUPPRESS_EVENTS.includes(list[0]))
     return { lines: [{ label: ({ complaint: "Marked an email as spam", no_reply: "No-reply address", do_not_contact: "On the do-not-contact list" } as Record<string, string>)[list[0]] ?? "Unsubscribed", pts: 0, note: "do not contact" }], total: 0 };
   const hardStep = list.length ? STEP_OF_HARD[list[0]] : undefined;
   if (hardStep) {
     const def = STEPS.find((s) => s.key === hardStep)!;
-    const pts = DNS_HARD.includes(list[0]) ? 2 : 0;
-    return { lines: [{ label: `${def.n}. ${def.label} failed: always invalid`, pts, step: hardStep }], total: pts };
+    return oldRules([{ label: `${def.n}. ${def.label} failed: always invalid`, pts: 0, step: hardStep }], 0, saved);
   }
   const lines: ScoreLine[] = [];
-  const add = (label: string, pts: number, step?: StepKey) => lines.push({ label, pts, step });
-  if (business) {
-    add("Start: email of a company", 40);
-    if (has("domain_match")) add("9. Same domain as the company website", 30, "business");
-    else if (has("free_name_match")) add("9. Free email with the company name", 22, "business");
-    else if (has("free_name_partial")) add("9. Free email with part of the company name", 10, "business");
-    else if (has("free_email")) add("9. Free email without the company name (no points lost)", 0, "business");
-    else if (has("name_match") || has("site_name_match")) add("9. Company name in the email", 22, "business");
-    else if (has("name_partial")) add("9. Part of the company name in the email", 10, "business");
-    else if (has("no_website")) add("9. Company has no website to compare", 0, "business");
-    else if (has("other_domain")) add("9. Domain is not the company website", -10, "business");
-    if (has("named_match")) add("9. A person's name from the company's site is in the email", 15, "business");
-    if (has("branch_match")) add("Carries the branch / suburb name", 3);
-    const found = [has("official_listing") && ["company's own listing", 8], has("found_on_website") && ["company website", 5],
-      has("facebook_page") && ["Facebook page", 3], has("contact_page") && ["contact / about page", 5],
-      has("structured_data") && ["structured data (JSON-LD)", 3]].filter(Boolean) as [string, number][];
-    const q = found.reduce((a, [, p]) => a + p, 0);
-    const q12 = Math.min(q, 12);
-    if (found.length) add(`Where it was found: ${found.map(([w]) => w).join(", ")}${q > 12 ? " (at most 12)" : ""}`, q12);
-    const agree = has("all_sources_agree") ? 15 : has("sources_agree") ? 10 : 0;
-    if (agree) {
-      const pts = Math.min(agree, 20 - q12);
-      add(`${agree === 15 ? "Same email in Overture, Google and the website" : "Same email in 2 of Overture / Google / the website"}${pts < agree ? " (evidence at most 20)" : ""}`, pts);
-    }
-    if (has("random_looking")) add("8. Looks random", -15, "looks_real");
-    const otherDomain = rel === "other" || has("other_domain");
-    let shared = 0;
-    if (has("third_party_shared")) { shared = -50; add("10. Same email on 3+ unrelated companies", -50, "shared"); }
-    else if (has("shared_unrelated")) { shared = otherDomain ? 0 : -10; add("10. Also used by an unrelated company" + (otherDomain ? " (its domain is not theirs: counted in step 9)" : ""), shared, "shared"); }
-    else if (has("shared_other_domain")) { shared = -15; add("10. Shared by many listings on another domain", -15, "shared"); }
-    if (has("footer_credit")) {
-      const extra = Math.min(shared, -40) - shared;
-      add(extra ? "10. In a “site by / designed by” credit: −40 for sharing in all" : "10. Also in a “site by” credit (the worst sharing signal counts once)", extra, "shared");
-    }
-    if (has("mx_ok")) add("6. Mail server found", 15, "mail_server");
-    else if (has("no_mx")) add("6. No mail server record (MX), only an A / AAAA address", -10, "mail_server");
-    if (has("mailbox_ok")) add("7. Mail server confirmed the mailbox", 15, "mailbox");
-    else if (has("accept_all")) add("7. Mail server says yes to every address", -5, "mailbox");
-  } else {
-    add("Start: email on its own", 50);
-    if (has("random_looking")) add("8. Looks random", -20, "looks_real");
-    if (has("mx_ok")) add("6. Mail server found", 15, "mail_server");
-    else if (has("no_mx")) add("6. No mail server record (MX), only an A / AAAA address", -5, "mail_server");
-    if (has("mailbox_ok")) add("7. Mail server confirmed the mailbox", 15, "mailbox");
-    else if (has("accept_all")) add("7. Mail server says yes to every address", -10, "mailbox");
-  }
-  if (has("near_site_domain")) add("2. Domain one letter away from the company website's: probably a typo", -NEAR_PENALTY, "spelling");
-  else if (has("near_provider_domain")) add("2. Domain one letter away from a big email provider: probably a typo", -NEAR_PENALTY, "spelling");
-  const sum = lines.reduce((a, l) => a + (l.pts ?? 0), 0);
-  let total = Math.max(0, Math.min(99, sum));
-  if (total !== sum) lines.push({ label: `Kept between 0 and 99 (sum ${sum})`, pts: null });
-  const cap = (max: number, label: string, step?: StepKey) => {
-    if (total > max) { lines.push({ label, pts: null, step, note: `${total} → ${max}` }); total = max; }
-  };
-  if (has("free_not_on_site")) cap(FREE_OFF_SITE_MAX, `9. Free email not on the company's own website: at most ${FREE_OFF_SITE_MAX}`, "business");
-  if (has("unreachable_domain")) cap(DELIVERABLE_FROM - 1, `5. No DNS answer on 5 runs over 14+ days: at most ${DELIVERABLE_FROM - 1} (risky)`, "domain");
-  if (has("parked_domain")) cap(PARKED_MAX, `5. Parked / for-sale domain: at most ${PARKED_MAX} (risky)`, "domain");
-  if (has("unpublished")) cap(UNPUBLISHED_MAX, `Typed or uploaded, no source shows it: at most ${UNPUBLISHED_MAX}`);
-  if (has("dns_failed") || has("dns_not_checked"))
-    lines.push({ label: "5. No DNS answer yet: no points either way, “unknown” until it answers", pts: null, step: "domain" });
-  if (saved !== undefined && saved !== null && saved !== total)
-    return { lines: [{ label: "Checked with the old rules (before rules v2): check it again to see how the new score is made", pts: null }], total: saved, old: true };
-  return { lines, total };
+  const add = (label: string, pts: number, step: StepKey) => lines.push({ label, pts, step });
+  const note = (label: string, step: StepKey) => lines.push({ label, pts: null, step });
+  add("1. Format: a real email address", POINTS.format, "format");
+  if (has(...NEAR)) add(`2. Spelling: one letter away from ${has("near_site_domain") ? "the company website's domain" : "a big email provider"}, probably a typo`, 0, "spelling");
+  else add("2. Spelling: no typo in the domain", POINTS.spelling, "spelling");
+  add("3. Blocklists: not a throw-away, template or tool address", POINTS.blocklist, "blocklist");
+  if (has("mx_ok", "no_mx")) {
+    add("4. Domain exists", POINTS.domain, "domain");
+    if (has("mx_ok")) add("5. Mail server (MX) found", POINTS.mail_server, "mail_server");
+    else add("5. No MX record, only an A / AAAA address", NO_MX_POINTS, "mail_server");
+  } else if (has("parked_domain")) note("4. Parked / for-sale domain: risky, no more points", "domain");
+  else if (has("unreachable_domain")) note("4. No DNS answer on 5 runs over 14+ days: risky, no more points", "domain");
+  else note("4. No DNS answer yet: no more points, “unknown” until it answers", "domain");
+  if (has("mailbox_ok", "accept_all", "smtp_unknown", "catch_all_unclear")) add("6. The mail server answered our check", POINTS.smtp, "smtp");
+  if (has("mailbox_ok")) {
+    add("7. The mail server accepted this mailbox", POINTS.mailbox, "mailbox");
+    if (has("catch_all_unclear")) note("8. The test with a made-up address gave no clear answer: no points", "catch_all");
+    else add("8. A made-up address was refused: not accept-all", POINTS.catch_all, "catch_all");
+  } else if (has("accept_all")) add("7. Accepted, but the server says yes to every address: risky", ACCEPT_ALL_POINTS, "mailbox");
+  else if (has("smtp_unknown")) note("7. The mail server gave no clear answer: asked again later", "mailbox");
+  else if (has("smtp_no_connect")) note("6. Could not reach the mail server: asked again later", "smtp");
+  else if (has("mx_ok", "no_mx")) note("6–8. Mailbox not tested (our mail server check is off): it may not exist", "mailbox");
+  return oldRules(lines, lines.reduce((a, l) => a + (l.pts ?? 0), 0), saved);
 }
+
+/** the business match of a company's email: how well it fits the company it was found on. rel = how its domain
+ *  relates to the company website (email_checks.domain_rel: "other" changes one sharing rule); saved = match_score */
+export function matchBreakdown(reasons: string[] | null | undefined, rel = "", saved?: number | null): ScoreBreakdown {
+  const r = new Set(reasons ?? []);
+  const has = (k: string) => r.has(k);
+  const lines: ScoreLine[] = [];
+  const add = (label: string, pts: number, step?: StepKey) => lines.push({ label, pts, step });
+  add("Start: email of a company", MATCH_START);
+  if (has("domain_match")) add("Same domain as the company website", 30, "business");
+  else if (has("free_name_match")) add("Free email with the company name", 22, "business");
+  else if (has("free_name_partial")) add("Free email with part of the company name", 10, "business");
+  else if (has("free_email")) add("Free email without the company name (no points lost)", 0, "business");
+  else if (has("name_match") || has("site_name_match")) add("Company / website name in the email", 22, "business");
+  else if (has("name_partial")) add("Part of the company name in the email", 10, "business");
+  else if (has("no_website")) add("Company has no website to compare", 0, "business");
+  else if (has("other_domain")) add("Domain is not the company website", -10, "business");
+  if (has("named_match")) add("A person's name from the company's site is in the email", 15, "business");
+  if (has("branch_match")) add("Carries the branch / suburb name", 3, "business");
+  const found = [has("official_listing") && ["company's own listing", 8], has("found_on_website") && ["company website", 5],
+    has("facebook_page") && ["Facebook page", 3], has("contact_page") && ["contact / about page", 5],
+    has("structured_data") && ["structured data (JSON-LD)", 3]].filter(Boolean) as [string, number][];
+  const q = found.reduce((a, [, p]) => a + p, 0);
+  const q12 = Math.min(q, 12);
+  if (found.length) add(`Where it was found: ${found.map(([w]) => w).join(", ")}${q > 12 ? " (at most 12)" : ""}`, q12);
+  const agree = has("all_sources_agree") ? 15 : has("sources_agree") ? 10 : 0;
+  if (agree) {
+    const pts = Math.min(agree, 20 - q12);
+    add(`${agree === 15 ? "Same email in Overture, Google and the website" : "Same email in 2 of Overture / Google / the website"}${pts < agree ? " (evidence at most 20)" : ""}`, pts);
+  }
+  const otherDomain = rel === "other" || has("other_domain");
+  let shared = 0;
+  if (has("third_party_shared")) { shared = -50; add("Same email on 3+ unrelated companies", -50, "shared"); }
+  else if (has("shared_unrelated")) { shared = otherDomain ? 0 : -10; add("Also used by an unrelated company" + (otherDomain ? " (its domain is not theirs: counted above)" : ""), shared, "shared"); }
+  else if (has("shared_other_domain")) { shared = -15; add("Shared by many listings on another domain", -15, "shared"); }
+  if (has("footer_credit")) {
+    const extra = Math.min(shared, -40) - shared;
+    add(extra ? "In a “site by / designed by” credit: −40 for sharing in all" : "Also in a “site by” credit (the worst sharing signal counts once)", extra, "shared");
+  }
+  if (has("near_site_domain")) add("Domain one letter away from the company website's: probably a typo", -NEAR_PENALTY, "spelling");
+  const sum = lines.reduce((a, l) => a + (l.pts ?? 0), 0);
+  let total = Math.max(0, Math.min(100, sum));
+  if (total !== sum) lines.push({ label: `Kept between 0 and 100 (sum ${sum})`, pts: null });
+  if (has("free_not_on_site") && total > FREE_OFF_SITE_MAX) {
+    lines.push({ label: `Free email not on the company's own website: at most ${FREE_OFF_SITE_MAX}`, pts: null, step: "business", note: `${total} → ${FREE_OFF_SITE_MAX}` });
+    total = FREE_OFF_SITE_MAX;
+  }
+  return oldRules(lines, total, saved);
+}
+
+/** high / medium / low of a match_score (business_match in the database) */
+export const matchLabel = (pts: number) => (pts >= MATCH_HIGH ? "high" : pts >= MATCH_MEDIUM ? "medium" : "low");

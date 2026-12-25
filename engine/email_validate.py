@@ -1,6 +1,8 @@
 """
-EMAIL CHECK: how genuine is every collected email? Score 0-100 + valid / risky / invalid / unknown + reasons
-(rules in email_rules.py, DNS in dns_lookup.py, optional mailbox check in email_smtp.py).
+EMAIL CHECK: does every collected email really exist? Rules v6: score 0-100 (how sure we are the mailbox exists) +
+verified / unverified / risky / unknown / invalid / suppressed + reasons, and apart from that the business match
+(high / medium / low: does the email fit the business it was found on). Rules in email_rules.py, DNS in dns_lookup.py,
+our own mailbox check in email_smtp.py.
 
     python email_validate.py --check          setup check: DNS, port 25, tables, counts (changes nothing)
     python email_validate.py                  DRY RUN: checks every email, CSV report, changes NOTHING in the database
@@ -16,9 +18,6 @@ EMAIL CHECK: how genuine is every collected email? Score 0-100 + valid / risky /
   options: --level offline|dns|smtp   offline = rules only, dns = + mail server lookup (default),
                                       smtp = + ask the mail server about the mailbox ourselves (OFF unless
                                       EMAIL_SMTP_CHECK=on in engine/.env; needs port 25, see email_smtp.py)
-Mailbox check API (email_qev.py, rules v4): after the free checks, a saved run queues the likely_good /
-deliverable_unverified emails and asks QuickEmailVerification about the best ones (EMAIL_QEV_DAILY a day, default
-100); answers are cached in email_api_checks and used by every later run.
            --limit N                  only the first N businesses with an email (quick test)
 
 Progress: on screen, and (with --apply / --auto / --run) in the table email_check_runs, which the website shows live.
@@ -42,13 +41,13 @@ from dataclasses import dataclass
 
 import common as C
 import dns_lookup as D
-import email_qev as Q
 import email_rules as R
 import email_smtp as S
 import run_sql
 
 CACHE_FILE = os.path.join(C.STATE_DIR, "email_dns_cache.json")
 FRESH_DAYS = 30             # a DNS / mailbox answer is used for 30 days, then asked again
+SMTP_RETRY_HOURS = 6        # ... but a mailbox answer unknown / no_connect (greylisting, busy, blocked) after 6 hours
 NO_ANSWER = ("error", "servfail")   # no DNS answer: timeout / server failure (never a 'no')
 NO_ANSWER_RETRY_HOURS = 12  # such a domain is asked again after 12 hours (not on every 5-minute run)
 UNREACHABLE_RUNS, UNREACHABLE_DAYS = 5, 14   # no answer on 5 runs in a row over 14+ days: unreachable_domain
@@ -61,14 +60,16 @@ DNS_THREADS, SMTP_THREADS = 8, 4
 TABLES = ("email_domains", "email_checks", "email_best", "email_check_runs")
 CMP = ("email_raw", "email", "domain", "is_primary", "status", "score", "reasons", "kind", "is_free", "domain_rel",
        "shared_with", "shared_brands", "sources", "suggestion", "dns_status", "mx_provider", "smtp_result", "level",
-       "algo_version", "reason", "do_not_contact")
+       "algo_version", "reason", "do_not_contact", "match_score", "business_match")
 UTC = dt.timezone.utc
 STOP = threading.Event()
 INTERRUPTED = threading.Event()            # Ctrl+C on this PC (the email checker then ends, too)
 VERIFY_TABLES = ("email_verify_jobs", "email_verify_items", "email_checker_heartbeat")
-SERVE_POLL = 2.0                           # the email checker looks at the job queue every 2 seconds
+SERVE_POLL = 3.0                           # the email checker looks at the job queue every 3 seconds
 AUTO_EVERY = 300                           # ... and for never-checked emails every 5 minutes
-BEAT_EVERY = 10                            # its heartbeat (Admin > Email check shows "email checker online")
+BEAT_EVERY = 20                            # its heartbeat (Admin > Email check shows "email checker online" while
+                                           # the last beat is under 60 s old: web/lib/emailCheck.ts)
+EXPIRE_EVERY = 60                          # jobs with no sign of life are failed at most once a minute
 
 
 class Halt(Exception):
@@ -123,17 +124,20 @@ def env_email():
 
 
 def rules_ready(db):
-    """'' when the database accepts the rules-v2 statuses (engine/sql/email_check_3_2.sql), else what is missing"""
+    """'' when the database knows rules v6 (engine/sql/email_check_9.sql: statuses verified / unverified, the
+    business-match columns), else what is missing. Jobs wait until then; nothing fails."""
     defs = dict(db.execute("""select conname, pg_get_constraintdef(oid) from pg_constraint
                                where conname in ('email_checks_status_check', 'email_verify_items_status_check',
                                                  'email_best_status_check')""").fetchall())
     bad = [c for c in ("email_checks_status_check", "email_verify_items_status_check", "email_best_status_check")
-           if "likely_good" not in defs.get(c, "")]
-    if bad:
-        return "the database does not know the new statuses yet: run engine/sql/email_check_3_2.sql first"
-    n = db.execute("""select count(*) from information_schema.columns where table_schema = 'public'
-                      and table_name in ('email_checks', 'email_best') and column_name in ('reason', 'do_not_contact')""").fetchone()[0]
-    return "" if n == 4 else "the database has no reason / do_not_contact columns yet: run engine/sql/email_check_7.sql first"
+           if "'verified'" not in defs.get(c, "")]
+    n = db.execute("""select count(*) from information_schema.columns where table_schema = 'public' and (
+                          (table_name in ('email_checks', 'email_best') and column_name in ('reason', 'do_not_contact'))
+                          or (table_name in ('email_checks', 'email_best', 'email_verify_items')
+                              and column_name in ('match_score', 'business_match'))
+                          or (table_name = 'email_best' and column_name = 'verified_count')
+                          or (table_name = 'email_verify_items' and column_name = 'smtp_result'))""").fetchone()[0]
+    return "" if not bad and n == 12 else "the database does not know rules v6 yet: run engine/sql/email_check_9.sql first"
 
 
 def tables_missing(db):
@@ -200,10 +204,11 @@ def unreachable(entry):
 
 
 def dns_of(entry):
-    """the DNS answer the rules see: None (not asked yet) or {'status': ...}; 'unreachable' after the streak above"""
+    """the DNS answer the rules see: None (not asked yet) or {'status': ..., 'catch_all': normal | catch_all | unknown |
+    ''} (catch_all = what our mailbox check found out about the domain); status 'unreachable' after the streak above"""
     if not entry or not entry.get("status"):
         return None
-    return {"status": "unreachable" if unreachable(entry) else entry["status"]}
+    return {"status": "unreachable" if unreachable(entry) else entry["status"], "catch_all": entry.get("smtp") or ""}
 
 
 def streak_cols(db):
@@ -384,9 +389,13 @@ class JobRun(Run):
                                error = 'no sign of life for 10 minutes (the program was closed or the PC slept)'
                            where status = 'running' and coalesce(heartbeat_at, started_at, created_at) < now() - interval '10 minutes'""")
 
+    _expired_at = 0.0                      # last _expire (monotonic): the queue look every SERVE_POLL s skips it
+
     def claim_next(self, job_id=None):
         """the oldest waiting job (or job_id); two email checkers never get the same one (skip locked)"""
-        self._expire()
+        if job_id or time.monotonic() - JobRun._expired_at >= EXPIRE_EVERY:
+            JobRun._expired_at = time.monotonic()
+            self._expire()
         pick = ("select id from public.email_verify_jobs where status = 'queued' and id = %s for update skip locked" if job_id
                 else "select id from public.email_verify_jobs where status = 'queued' order by id limit 1 for update skip locked")
         row = self.db.execute(f"""update public.email_verify_jobs set status = 'running', step = 'starting', started_at = now(),
@@ -490,8 +499,8 @@ def read_data(db, have_tables):
             f"select id, business_id, raw_key, is_current, checked_at, smtp_checked_at, {', '.join(CMP)} from public.email_checks")}
         doms = {r["domain"]: r for r in cur.execute(domain_select(db))}
         best = {r["business_id"]: r for r in cur.execute(
-            f"select business_id, email, status, score, emails, {best_count_col(db)} as likely_good_count, reason, do_not_contact "
-            "from public.email_best")}
+            f"select business_id, email, status, score, emails, {best_count_col(db)} as likely_good_count, reason, do_not_contact, "
+            "verified_count, business_match, match_score from public.email_best")}
     return pairs, saved, doms, best
 
 
@@ -561,31 +570,45 @@ def smtp_on(env):
     return (env.get("EMAIL_SMTP_CHECK", "off") or "off").strip().lower() in ("on", "1", "yes", "true")
 
 
-def smtp_phase(work, cache, saved, env, mode, run, quiet):
+def smtp_bulk(env):
+    """the 5-minute look for new emails and full checks ask the mailbox only with EMAIL_SMTP_BULK=on as well. Default
+    off: only what you verify yourself on the website (a typed email, a list, chosen companies) is asked, so a home
+    connection never sends thousands of mailbox questions by itself"""
+    return smtp_on(env) and (env.get("EMAIL_SMTP_BULK", "off") or "off").strip().lower() in ("on", "1", "yes", "true")
+
+
+def smtp_fresh(result, at):
+    """True while a saved mailbox answer is still good: 30 days, but unknown / no_connect only SMTP_RETRY_HOURS"""
+    if not result or not at:
+        return False
+    keep = dt.timedelta(hours=SMTP_RETRY_HOURS) if result in ("unknown", "no_connect") else dt.timedelta(days=FRESH_DAYS)
+    return now() - at < keep
+
+
+def smtp_ready(env):
+    """(helo, sender, port) when our own mailbox check can run on this machine, else None (it says why)"""
     if not smtp_on(env):
-        C.say("own mailbox check (SMTP) is OFF: set EMAIL_SMTP_CHECK=on in engine/.env on a server with port 25 open")
-        return {}, "dns"
+        return None
     helo, sender = env.get("EMAIL_CHECK_HELO", ""), env.get("EMAIL_CHECK_FROM", "")
     if not helo or not sender:
         C.say("mailbox check skipped: EMAIL_CHECK_HELO and EMAIL_CHECK_FROM are not set in engine/.env (see email_smtp.py)")
-        return {}, "dns"
+        return None
     port = int(env.get("EMAIL_CHECK_PORT", "25") or 25)
     if not S.port25_open("gmail-smtp-in.l.google.com", port=port):
         C.say("mailbox check skipped: outgoing port 25 is blocked on this network (the DNS results are still saved)")
-        return {}, "dns"
-    by_dom = defaultdict(set)
-    for p in work:
-        d = p.f.domain
-        if p.f.hard or not d or (cache.get(d) or {}).get("status") != "ok":
-            continue
-        old = saved.get((p.bid, p.key))
-        if mode != "all" and old and old["smtp_result"] and old["smtp_checked_at"] and \
-                now() - old["smtp_checked_at"] < dt.timedelta(days=FRESH_DAYS):
-            continue
-        by_dom[d].add(p.f.email)
+        return None
+    return helo, sender, port
+
+
+def smtp_probe(by_dom, cache, ident, run, quiet):
+    """{domain: {emails}} -> {email: (accepted | catch_all | rejected | unknown | no_connect, checked_at)}. What a
+    domain said about a made-up address goes to cache[domain]['smtp'] (normal | catch_all | unknown)."""
+    helo, sender, port = ident
     jobs = [(d, sorted(ems)[i:i + S.MAX_PER_SESSION]) for d, ems in by_dom.items()
             for i in range(0, len(ems), S.MAX_PER_SESSION)]
     out, done = {}, 0
+    if not jobs:
+        return out
     run.update(f"mailbox check: 0 of {len(jobs):,} batches", force=True)
     if not quiet:
         C.say(f"mailbox check: {sum(len(e) for e in by_dom.values()):,} addresses on {len(by_dom):,} domains ...")
@@ -612,34 +635,45 @@ def smtp_phase(work, cache, saved, env, mode, run, quiet):
     finally:
         ex.shutdown(wait=True, cancel_futures=True)
         save_cache(cache)
-    return out, "smtp"
+    return out
+
+
+def smtp_phase(work, cache, saved, env, mode, run, quiet):
+    if not smtp_on(env):
+        C.say("own mailbox check (SMTP) is OFF: set EMAIL_SMTP_CHECK=on in engine/.env on a server with port 25 open")
+        return {}, "dns"
+    ident = smtp_ready(env)
+    if not ident:
+        return {}, "dns"
+    by_dom = defaultdict(set)
+    for p in work:
+        d = p.f.domain
+        if p.f.hard or not d or (cache.get(d) or {}).get("status") != "ok":
+            continue
+        old = saved.get((p.bid, p.key))
+        if mode != "all" and old and smtp_fresh(old["smtp_result"], old["smtp_checked_at"]):
+            continue
+        by_dom[d].add(p.f.email)
+    return smtp_probe(by_dom, cache, ident, run, quiet), "smtp"
 
 
 # ------------------------------------------------------------------------------------------------ 4. score
-def score_all(work, cache, saved, smtp_now, api=None):
-    """api = email_qev.results(): {email: (accepted | rejected | catch_all | unknown, checked_at)}. Order: our own SMTP
-    answer of this run > a clear API answer > our own saved SMTP answer (30 days) > an unknown API answer (keeps the
-    status: it only adds the reason smtp_unknown)"""
-    rows, t, api = [], now(), api or {}
+def score_all(work, cache, saved, smtp_now):
+    """mailbox answer: our own SMTP answer of this run, else our own saved one (used for FRESH_DAYS days)"""
+    rows, t = [], now()
     for p in work:
         d = cache.get(p.f.domain) if p.f.domain and not p.f.hard else None
         dns = dns_of(d)
-        sm, sm_at, via_api = "", None, False
+        sm, sm_at = "", None
         if p.f.email in smtp_now:
             sm, sm_at = smtp_now[p.f.email]
         else:
             old = saved.get((p.bid, p.key))
-            a = api.get(p.f.email)
-            if a and a[0] != "unknown":
-                (sm, sm_at), via_api = a, True
-            elif old and old["smtp_result"] and old["level"] != "api" and old["smtp_checked_at"] and \
+            if old and old["smtp_result"] and old["level"] == "smtp" and old["smtp_checked_at"] and \
                     t - old["smtp_checked_at"] < dt.timedelta(days=FRESH_DAYS):
                 sm, sm_at = old["smtp_result"], old["smtp_checked_at"]
-            elif a:
-                (sm, sm_at), via_api = a, True
         st, pts, why = R.score(p.f, dns, sm, events=p.events)
-        if via_api and st != "suppressed":
-            why = why + ["mailbox_api"]
+        m_pts, m_lab, _ = R.match_for(p.f, st)
         rows.append({
             "business_id": p.bid, "email_raw": p.raw, "raw_key": p.key, "email": p.f.email or "",
             "domain": p.f.domain or "", "is_primary": p.primary, "status": st, "score": pts, "reasons": why,
@@ -647,11 +681,21 @@ def score_all(work, cache, saved, smtp_now, api=None):
             "shared_brands": p.f.shared_brands, "sources": list(p.f.sources), "suggestion": p.f.suggestion,
             "dns_status": d["status"] if dns else "", "mx_provider": R.mx_provider(d.get("mx") or [], p.f.domain) if d else "",
             "smtp_result": sm, "smtp_checked_at": sm_at,
-            "level": "api" if via_api else "smtp" if sm else "dns" if dns else "offline",
+            "level": "smtp" if sm else "dns" if dns else "offline",
             "algo_version": R.ALGO_VERSION, "_dns_at": ts_of(d.get("at")) if d else None,
             "reason": R.main_reason(why, st), "do_not_contact": R.do_not_contact(st, why),
+            "match_score": m_pts, "business_match": m_lab,
         })
     return rows
+
+
+BEST_CMP = ("email", "status", "score", "emails", "likely_good_count", "verified_count", "reason", "do_not_contact",
+            "business_match", "match_score")
+
+
+def best_key(r):
+    """the best email of a business: best status, then best fit to the business, then score, then the main email"""
+    return R.STATUS_RANK.get(r["status"], 0), r["match_score"], r["score"], r["is_primary"]
 
 
 def compare(rows, saved, best_saved, all_keys, all_bids):
@@ -674,48 +718,23 @@ def compare(rows, saved, best_saved, all_keys, all_bids):
         by_biz[r["business_id"]].append(r)
     best_rows, best_of = [], {}
     for bid, rs in by_biz.items():
-        br = max(rs, key=lambda r: (R.STATUS_RANK[r["status"]], r["score"], r["is_primary"]))   # = R.best
+        br = max(rs, key=best_key)                                                              # = R.best
         b = (br["email"] or br["email_raw"].strip(), br["status"], br["score"])
         best_of[bid] = b[0]
+        n_ver = sum(r["status"] == "verified" for r in rs)
         new = {"business_id": bid, "email": b[0], "status": b[1], "score": b[2], "emails": len(rs),
-               "likely_good_count": sum(r["status"] == "likely_good" for r in rs),
-               "reason": br["reason"], "do_not_contact": br["do_not_contact"]}
+               "likely_good_count": n_ver, "verified_count": n_ver,      # likely_good_count: the old column, same number
+               "reason": br["reason"], "do_not_contact": br["do_not_contact"],
+               "business_match": br["business_match"], "match_score": br["match_score"]}
         old = best_saved.get(bid)
-        if not old or any(old[c] != new[c] for c in ("email", "status", "score", "emails", "likely_good_count", "reason",
-                                                     "do_not_contact")):
+        if not old or any(old[c] != new[c] for c in BEST_CMP):
             best_rows.append(new)
     for bid, old in best_saved.items():                 # businesses that have no email any more (or were merged)
         if bid not in all_bids and old["status"] != "none":
             best_rows.append({"business_id": bid, "email": "", "status": "none", "score": 0, "emails": 0, "likely_good_count": 0,
-                              "reason": "", "do_not_contact": False})
+                              "verified_count": 0, "reason": "", "do_not_contact": False, "business_match": "", "match_score": 0})
     gone = [old["id"] for k, old in saved.items() if old["is_current"] and k not in all_keys]
     return best_rows, best_of, gone
-
-
-# ------------------------------------------------------------------------------------------------ 4b. mailbox check API
-def api_phase(db, run, rows, env, apply, quiet):
-    """after the free checks: queue the likely_good / deliverable_unverified emails (best first) and ask the API about
-    as many as today's limit allows (email_qev.py). A dry run only says how many it would queue."""
-    key, on, daily = Q.settings(env)
-    if not on or not Q.ready(db):
-        return None
-    cand = [(r["email"], r["score"] + (20 if r["is_primary"] else 0)) for r in rows
-            if r["status"] in Q.QUEUE_STATUSES and r["email"] and r["level"] != "smtp"]
-    if not apply:
-        if not quiet:
-            have = Q.results(db)
-            C.say(f"mailbox check API: {sum(1 for e, _ in cand if e not in have):,} emails would be queued "
-                  f"(today {Q.left_today(db, daily)} calls left); nothing is called in a dry run")
-        return None
-    n_q = Q.enqueue(db, cand)
-    run.update("mailbox check (API)", force=True)
-    info = Q.process(db, env, say=(lambda *_: None) if quiet else C.say)
-    info["queued_now"] = n_q
-    if not quiet:
-        C.say(f"mailbox check API: queued {n_q:,} new; checked {info['checked']} (valid {info['valid']}, invalid "
-              f"{info['invalid']}, unknown {info['unknown']}), errors {info['errors']}; {info.get('left_today', 0)} calls "
-              f"left today; queue {info.get('queue', 0):,}" + (f"; stopped: {info['stopped']}" if info["stopped"] else ""))
-    return info
 
 
 # ------------------------------------------------------------------------------------------------ 5. report + summary
@@ -724,13 +743,14 @@ def write_report(rows, pairs_by_key, best_of, ts):
     path = C.free_name(os.path.join(C.REPORTS, f"email_check_{ts}.csv"))
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.writer(fh)
-        w.writerow(["business_id", "business", "website", "email_as_collected", "email", "status", "score", "mailbox_tested", "main_reason", "why",
+        w.writerow(["business_id", "business", "website", "email_as_collected", "email", "status", "score", "business_match",
+                    "match_score", "mailbox_check", "main_reason", "why",
                     "reason_codes", "kind", "email_domain_vs_website", "other_businesses_with_it", "organisations_using_it",
                     "found_by", "dns", "mail_provider", "typo_suggestion", "primary_email", "best_email_of_business", "change"])
         for r in sorted(rows, key=lambda x: (x["business_id"], not x["is_primary"])):
             p = pairs_by_key[(r["business_id"], r["raw_key"])]
             w.writerow([r["business_id"], p.name, p.url, r["email_raw"], r["email"], r["status"], r["score"],
-                        "true" if r["smtp_result"] == "accepted" else "false",       # likely good = mailbox untested
+                        r["business_match"], r["match_score"], r["smtp_result"] or "not tested",
                         R.REASON_TEXT.get(R.main_reason(r["reasons"], r["status"]), ""), R.explain(r["reasons"]), " ".join(r["reasons"]), r["kind"], r["domain_rel"], r["shared_with"],
                         r["shared_brands"], ", ".join(R.SOURCE_TEXT.get(s, s) for s in r["sources"]), r["dns_status"],
                         r["mx_provider"], r["suggestion"], "yes" if r["is_primary"] else "",
@@ -741,24 +761,32 @@ def write_report(rows, pairs_by_key, best_of, ts):
 def summary(rows, best_rows_all, n_biz, counts, quiet):
     st = Counter(r["status"] for r in rows)
     total = len(rows)
+    bb = best_rows_all.values()
+    usable = [r for r in rows if r["status"] not in ("invalid", "suppressed")]
     counts.update({"pairs": total, **{k: st[k] for k in R.STATUSES}, "businesses": n_biz,
-                   "businesses_likely_good": sum(b["status"] == "likely_good" for b in best_rows_all.values()),
-                   "businesses_deliverable": sum(b["status"] == "deliverable_unverified" for b in best_rows_all.values()),
-                   "businesses_risky": sum(b["status"] == "risky" for b in best_rows_all.values())})
+                   **{f"businesses_{k}": sum(b["status"] == k for b in bb) for k in ("verified", "unverified", "risky")},
+                   **{f"match_{k}": sum(r["business_match"] == k for r in usable) for k in ("high", "medium", "low")},
+                   **{f"businesses_match_{k}": sum(b["business_match"] == k and b["status"] not in ("invalid", "suppressed")
+                                                   for b in bb) for k in ("high", "medium", "low")}})
     if quiet:
         return
     C.say("")
     C.say(f"emails checked: {total:,} (businesses with an email: {n_biz:,}, different addresses: "
           f"{len({r['email'] for r in rows}):,}, domains: {len({r['domain'] for r in rows if r['domain']}):,})")
-    C.say(f"  {'status':10} {'emails':>8} {'share':>7}   meaning")
-    for s, meaning in (("likely_good", "score 70+: format, domain and mail server fine, fits the business; mailbox NOT tested"),
-                       ("deliverable_unverified", "score 50-69: the domain takes mail, little proof beyond that"),
-                       ("risky", "below 50: probably not this business's own address"),
-                       ("invalid", "do not use (reason below)"), ("unknown", f"DNS gave no answer yet: asked again after {NO_ANSWER_RETRY_HOURS} h"),
+    C.say(f"  {'status':11} {'emails':>8} {'share':>7}   meaning")
+    for s, meaning in (("verified", "the mail server accepted the mailbox (score 80-100)"),
+                       ("unverified", "format, domain and mail server fine; the mailbox was NOT tested (score up to 30)"),
+                       ("risky", "mail server says yes to every address, or a parked / unreachable domain"),
+                       ("invalid", "do not use (reason below)"),
+                       ("unknown", f"no clear answer yet (DNS or mail server): asked again (DNS after {NO_ANSWER_RETRY_HOURS} h)"),
                        ("suppressed", "do not contact: no-reply, unsubscribed, complained or on the do-not-contact list")):
-        C.say(f"  {s:22} {st[s]:>8,} {pct(st[s], total):>7}   {meaning}")
-    C.say(f"businesses: best email likely good {counts['businesses_likely_good']:,} ({pct(counts['businesses_likely_good'], n_biz)}), "
-          f"deliverable {counts['businesses_deliverable']:,}, risky {counts['businesses_risky']:,}")
+        C.say(f"  {s:11} {st[s]:>8,} {pct(st[s], total):>7}   {meaning}")
+    C.say(f"business match (usable emails): high {counts['match_high']:,}, medium {counts['match_medium']:,}, "
+          f"low {counts['match_low']:,}")
+    C.say(f"businesses: best email verified {counts['businesses_verified']:,}, unverified {counts['businesses_unverified']:,}, "
+          f"risky {counts['businesses_risky']:,}; best email fits the business: high {counts['businesses_match_high']:,} "
+          f"({pct(counts['businesses_match_high'], n_biz)}), medium {counts['businesses_match_medium']:,}, "
+          f"low {counts['businesses_match_low']:,}")
     inv = Counter(R.main_reason(r["reasons"], "invalid") for r in rows if r["status"] == "invalid" and r["reasons"])
     C.say("why invalid: " + ", ".join(f"{R.REASON_TEXT.get(k, k)} {v:,}" for k, v in inv.most_common(9)))
     risky = Counter(R.main_reason(r["reasons"], "risky") for r in rows if r["status"] == "risky" and r["reasons"])
@@ -805,10 +833,10 @@ def save(db, run, rows, dom_rows, gone, best_rows, saved, best_saved, ts, quiet)
             cols = ["business_id", "email_raw", "raw_key", "email", "domain", "is_primary", "status", "score", "reasons",
                     "kind", "is_free", "domain_rel", "shared_with", "shared_brands", "sources", "suggestion", "dns_status",
                     "mx_provider", "smtp_result", "smtp_checked_at", "level", "algo_version", "checked_at", "reason",
-                    "do_not_contact"]
+                    "do_not_contact", "match_score", "business_match"]
             types = ["int8", "text", "text", "text", "text", "bool", "text", "int2", "text[]", "text", "bool", "text", "int4",
                      "int4", "text[]", "text", "text", "text", "text", "timestamptz", "text", "int2", "timestamptz", "text",
-                     "bool"]
+                     "bool", "int2", "text"]
             db.execute("create temp table _ec (" + ", ".join(f"{c} {ty}" for c, ty in zip(cols, types)) + ") on commit drop")
             with db.cursor().copy(f"copy _ec ({', '.join(cols)}) from stdin") as cp:
                 cp.set_types(types)
@@ -832,19 +860,22 @@ def save(db, run, rows, dom_rows, gone, best_rows, saved, best_saved, ts, quiet)
         if best_rows:
             bc = best_count_col(db)          # likely_good_count (email_check_6.sql) or its old name valid_emails
             db.execute("""create temp table _eb (business_id bigint, email text, status text, score smallint, emails smallint,
-                              n_good smallint, reason text, dnc boolean) on commit drop""")
+                              n_good smallint, reason text, dnc boolean, n_ver smallint, bmatch text, mscore smallint)
+                          on commit drop""")
             with db.cursor().copy("copy _eb from stdin") as cp:
-                cp.set_types(["int8", "text", "text", "int2", "int2", "int2", "text", "bool"])
+                cp.set_types(["int8", "text", "text", "int2", "int2", "int2", "text", "bool", "int2", "text", "int2"])
                 for b in best_rows:
                     cp.write_row([b["business_id"], b["email"], b["status"], b["score"], b["emails"], b["likely_good_count"],
-                                  b["reason"], b["do_not_contact"]])
+                                  b["reason"], b["do_not_contact"], b["verified_count"], b["business_match"], b["match_score"]])
             n_best = db.execute(f"""insert into public.email_best as e (business_id, email, status, score, emails, {bc},
-                                       reason, do_not_contact, checked_at)
-                                   select business_id, email, status, score, emails, n_good, reason, dnc, %s from _eb
+                                       reason, do_not_contact, verified_count, business_match, match_score, checked_at)
+                                   select business_id, email, status, score, emails, n_good, reason, dnc, n_ver, bmatch,
+                                          mscore, %s from _eb
                                    on conflict (business_id) do update set email = excluded.email, status = excluded.status,
                                        score = excluded.score, emails = excluded.emails, {bc} = excluded.{bc},
                                        reason = excluded.reason, do_not_contact = excluded.do_not_contact,
-                                       checked_at = excluded.checked_at""", (t,)).rowcount
+                                       verified_count = excluded.verified_count, business_match = excluded.business_match,
+                                       match_score = excluded.match_score, checked_at = excluded.checked_at""", (t,)).rowcount
     if upd + n_gone > 2000:
         db.execute("vacuum (analyze) public.email_checks")
     elif ins > 2000:
@@ -958,23 +989,18 @@ def check_emails(db, run, mode, level, apply, limit, quiet, report, env, have_ta
         smtp_now, level_used = smtp_phase(work, cache, saved, env, mode, run, quiet)
 
     run.update("scoring", force=True)
-    api = Q.results(db) if have_tables else {}
-    rows = score_all(work, cache, saved, smtp_now, api)
-    api_info = api_phase(db, run, rows, env, apply, quiet) if have_tables and not STOP.is_set() else None
-    if api_info and api_info.get("checked"):
-        rows = score_all(work, cache, saved, smtp_now, Q.results(db))      # the new answers count at once
+    rows = score_all(work, cache, saved, smtp_now)
     best_rows, best_of, gone = compare(rows, saved, best_saved, all_keys, all_bids)
     run.update("scored", force=True, pairs_done=len(rows))
     best_all = {}
     for r in rows:
         b = best_all.get(r["business_id"])
-        if not b or (R.STATUS_RANK[r["status"]], r["score"], r["is_primary"]) > (R.STATUS_RANK[b["status"]], b["score"], b["is_primary"]):
+        if not b or best_key(r) > best_key(b):
             best_all[r["business_id"]] = r
     ch = Counter(r["_change"] for r in rows)
     run.counts = {"mode": mode, "level": level_used, "domains_looked_up": n_dns, "dns_failed": dns_failed,
                   "new": ch["new"], "changed": ch["changed"], "rechecked": ch["re-checked"], "same": ch["same"],
                   "no_longer_on_business": len(gone), "best_changed": len(best_rows),
-                  "mailbox_api": api_info or {},
                   "steps": R.step_tally((r["reasons"], True) for r in rows)}
     summary(rows, best_all, len({r["business_id"] for r in rows}), run.counts, quiet)
     run.update(save_counts=True)
@@ -998,10 +1024,9 @@ def check_emails(db, run, mode, level, apply, limit, quiet, report, env, have_ta
     if quiet:
         st = Counter(r["status"] for r in rows if r["_change"] in ("new", "changed"))
         n = ch["new"] + ch["changed"]
-        print(f"email check: {n:,} new/changed emails (likely good {st['likely_good']:,}, deliverable {st['deliverable_unverified']:,}, "
+        print(f"email check: {n:,} new/changed emails (verified {st['verified']:,}, unverified {st['unverified']:,}, "
               f"risky {st['risky']:,}, invalid {st['invalid']:,}, unknown {st['unknown']:,}) of {len(rows):,}; {n_dns:,} domains looked up"
-              + (f"; database {saved_info['size_after']} MB" if saved_info else "") + (" (stopped early)" if STOP.is_set() else "")
-              + (f"; mailbox API: {api_info['checked']} checked, queue {api_info.get('queue', 0):,}" if api_info and "queue" in api_info else ""))
+              + (f"; database {saved_info['size_after']} MB" if saved_info else "") + (" (stopped early)" if STOP.is_set() else ""))
     elif not quiet:
         C.say(f"time: {secs(time.monotonic() - t0)}" + ("   (stopped early: the rest stays 'unknown', run again to finish)" if STOP.is_set() else ""))
 
@@ -1013,9 +1038,10 @@ def look_up(todo, cache, run, quiet):
         dns_phase(todo, cache, run, quiet)
 
 
-def run_emails_job(db, run):
-    """a typed email or a pasted / uploaded list: each email on its own (business=False), or with
-    the business rules when the row came with a company name / website. Results go to email_verify_items."""
+def run_emails_job(db, run, env):
+    """a typed email or a pasted / uploaded list: each email on its own (business=False), or with the business match
+    when the row came with a company name / website. Our own mailbox check (SMTP) runs too when it is switched on
+    (EMAIL_SMTP_CHECK=on, port 25 open). Results go to email_verify_items."""
     from psycopg.rows import dict_row
     items = db.cursor(row_factory=dict_row).execute(
         "select id, email_raw, company, website, status from public.email_verify_items where job_id = %s order by pos",
@@ -1033,7 +1059,7 @@ def run_emails_job(db, run):
     for it, f in facts:
         biz = bool(it["company"] or it["website"])
         live[it["id"]] = (R.score(f, None, business=biz, published=False, events=ev_of(it, f))[2], biz)
-    stc = Counter()                                                    # valid / risky / ... so far (shown live)
+    stc = Counter()                                                    # verified / unverified / ... so far (shown live)
     run.counts = {"emails": total, "steps": R.step_tally(live.values())}
     run.update(save_counts=True)
     needed = sorted({f.domain for _, f in facts if f.domain and not f.hard})
@@ -1042,7 +1068,17 @@ def run_emails_job(db, run):
         cur = db.cursor(row_factory=dict_row)
         doms = {r["domain"]: r for r in cur.execute(domain_select(db, " where domain = any(%s)"), (needed,))}
         merge_cache(cache, doms)
-        look_up([d for d in needed if not is_fresh(cache.get(d))], cache, run, quiet=True)
+        # someone is waiting for this answer: a domain that gave no DNS answer last time is asked again now
+        # (the 12-hour wait is for the automatic checks only)
+        look_up([d for d in needed if not is_fresh(cache.get(d)) or (cache.get(d) or {}).get("status") in NO_ANSWER],
+                cache, run, quiet=True)
+    smtp, ident = {}, (smtp_ready(env) if smtp_on(env) and not STOP.is_set() else None)
+    if ident:
+        by_dom = defaultdict(set)
+        for _, f in facts:
+            if f.email and not f.hard and (cache.get(f.domain) or {}).get("status") == "ok":
+                by_dom[f.domain].add(f.email)
+        smtp = smtp_probe(by_dom, cache, ident, run, quiet=True)
     indb = {}                                                          # the same address on businesses in the database
     emails = sorted({f.email for _, f in facts if f.email})
     if emails:
@@ -1060,7 +1096,8 @@ def run_emails_job(db, run):
             with db.transaction():
                 db.cursor().executemany("""update public.email_verify_items set status = %s, score = %s, reasons = %s, kind = %s,
                                                is_free = %s, suggestion = %s, email = %s, domain = %s, dns_status = %s,
-                                               mx_provider = %s, in_db = %s, in_db_note = %s, checked_at = %s where id = %s""", out)
+                                               mx_provider = %s, in_db = %s, in_db_note = %s, smtp_result = %s,
+                                               match_score = %s, business_match = %s, checked_at = %s where id = %s""", out)
             done += len(out)
             out.clear()
             run.counts.update(stc, steps=R.step_tally(live.values()))
@@ -1071,12 +1108,14 @@ def run_emails_job(db, run):
         d = cache.get(f.domain) if f.domain and not f.hard else None
         dns = dns_of(d)
         biz = bool(it["company"] or it["website"])
-        st, pts, why = R.score(f, dns, business=biz, published=False, events=ev_of(it, f))   # typed: nobody published it
+        sm = smtp.get(f.email, ("", None))[0] if f.email else ""
+        st, pts, why = R.score(f, dns, sm, business=biz, published=False, events=ev_of(it, f))
+        m_pts, m_lab, _ = R.match_for(f, st, biz)
         live[it["id"]] = (why, biz)
         stc[st] += 1
         n, note = indb.get(f.email, (0, ""))
         out.append((st, pts, why, f.kind, f.free, f.suggestion, f.email or "", f.domain or "", d["status"] if d else "",
-                    R.mx_provider(d.get("mx") or [], f.domain) if d else "", n, note, t, it["id"]))
+                    R.mx_provider(d.get("mx") or [], f.domain) if d else "", n, note, sm, m_pts, m_lab, t, it["id"]))
         if len(out) >= 200:
             flush()
     flush()
@@ -1109,16 +1148,16 @@ def run_job(db, run, job, env):
         if rules_ready(db):
             raise Halt(rules_ready(db))
         if kind == "emails":
-            line = run_emails_job(db, run)
+            line = run_emails_job(db, run, env)
         else:
             if not D.SERVERS:
                 raise Halt("no DNS server found on this PC: put EMAIL_DNS_SERVERS=1.1.1.1 in engine/.env")
             run.update("reading emails", force=True)
-            check_emails(db, run, "all", "dns", True, 0, quiet=True, report=False, env=env, have_tables=True,
-                         only_bids=set(bids or []))
+            check_emails(db, run, "all", "smtp" if smtp_on(env) else "dns", True, 0, quiet=True, report=False, env=env,
+                         have_tables=True, only_bids=set(bids or []))
             c = run.counts
             line = f"{c.get('pairs', 0):,} emails of {len(bids or []):,} companies: " + \
-                ", ".join(f"{k.replace('_unverified', '')} {c.get(k, 0):,}" for k in R.STATUSES)
+                ", ".join(f"{k} {c.get(k, 0):,}" for k in R.STATUSES)
         status = "stopped" if STOP.is_set() else "done"
     except Halt as e:
         err = str(e)
@@ -1181,6 +1220,7 @@ def full_check(db, run, mode, level, env):
     STOP.clear()
     status, err = "failed", ""
     try:
+        level = "smtp" if level == "dns" and smtp_bulk(env) else level    # EMAIL_SMTP_BULK=on: every check asks the mailbox
         check_emails(db, run, mode, level, True, 0, quiet=True, report=False, env=env, have_tables=True)
         status = "stopped" if STOP.is_set() else "done"
     except Halt as e:
@@ -1203,12 +1243,12 @@ def serve(env):
     daily = daily_refresh_on(env)
     C.say(f"{dt.datetime.now():%H:%M:%S} email checker started: looks for work every {SERVE_POLL:g} s, for new emails every "
           f"{AUTO_EVERY // 60} min; daily refresh {'ON' if daily else 'OFF'} (EMAIL_DAILY_REFRESH in engine/.env). Ctrl+C to stop.")
-    db, beat, last_auto, waited = None, None, 0.0, False
+    db, beat, last_auto, waited, ready = None, None, 0.0, False, False
     try:
         while not INTERRUPTED.is_set():
             try:
                 if db is None:
-                    db = run_sql.connect()
+                    db, ready = run_sql.connect(), False
                     miss = tables_missing(db) + [t for t in VERIFY_TABLES if t not in {
                         r[0] for r in db.execute("select table_name from information_schema.tables where table_schema = 'public' "
                                                  "and table_name = any(%s)", (list(VERIFY_TABLES),)).fetchall()}]
@@ -1223,7 +1263,8 @@ def serve(env):
                         continue
                     if beat is None:
                         beat = Beat()
-                not_ready = rules_ready(db)
+                not_ready = "" if ready else rules_ready(db)    # asked until it is ready, then not again
+                ready = not not_ready
                 if not_ready:                       # jobs stay waiting until the SQL is run (nothing fails)
                     if not waited:
                         C.say(f"{not_ready}. Checking again every minute (jobs keep waiting) ...")
@@ -1302,9 +1343,6 @@ def setup_check(env):
     helo, sender = env.get("EMAIL_CHECK_HELO", ""), env.get("EMAIL_CHECK_FROM", "")
     C.say(f"mailbox check identity: {f'{helo} / {sender}' if helo and sender else 'not set (only needed for --level smtp)'}")
     C.say(f"own SMTP mailbox check: {'ON' if smtp_on(env) else 'OFF'} (EMAIL_SMTP_CHECK in engine/.env)")
-    qkey, qon, qdaily = Q.settings(env)
-    C.say(f"mailbox check API (QuickEmailVerification): {'ON' if qon else 'OFF'}, key {'set' if qkey else 'not set'}, "
-          f"{qdaily} calls a day (EMAIL_QEV_KEY / EMAIL_QEV / EMAIL_QEV_DAILY in engine/.env)")
     db = run_sql.connect()
     miss = tables_missing(db)
     C.say(f"tables: {'all there' if not miss else 'MISSING ' + ', '.join(miss) + ' -> run engine/sql/email_check_1.sql (a dry run works without them)'}")

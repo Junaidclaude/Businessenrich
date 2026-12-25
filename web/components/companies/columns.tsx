@@ -1,11 +1,14 @@
 import { safeUrl } from "@/lib/companies";
 import { SocialIcons, SourceBadge } from "@/components/companies/Bits";
-import { MAILBOX_UNTESTED, PROVISIONAL, STATUS_ICON, STATUS_STYLE, STATUS_TEXT } from "@/lib/emailCheck";
+import { MAILBOX_UNTESTED, MATCH_TEXT, PROVISIONAL, STATUS_ICON, STATUS_STYLE, STATUS_TEXT } from "@/lib/emailCheck";
 
-/** the Email column's hover: email_best keeps no reasons and no mailbox result, so a likely good best email always says
- *  "mailbox untested" here (no mailbox check exists yet; the company page reads email_checks and shows the real state) */
+/** the Email column's hover: email_best keeps no reasons, so an unverified (or old likely good) best email says
+ *  "mailbox untested" here; the company page reads email_checks and shows every reason */
 const statusNote = (s: string) =>
-  s === "likely_good" || s === "valid" ? ` (${MAILBOX_UNTESTED})` : s === "unknown" ? ` (${PROVISIONAL}: no DNS answer yet)` : "";
+  s === "unverified" || s === "likely_good" || s === "valid" ? ` (${MAILBOX_UNTESTED})`
+    : s === "unknown" ? ` (${PROVISIONAL}: no clear answer yet)` : "";
+/** ... and how well it fits the company (rules v6: not part of the score) */
+const matchNote = (m: string | null | undefined, pts: number | null | undefined) => (m ? ` · ${MATCH_TEXT[m] ?? m} ${pts ?? ""}` : "");
 
 // Companies table columns. "Company" is always shown (and stays on the left when scrolling sideways);
 // the others can be switched on / off with the Columns button (?cols=...). Fields follow the reference models
@@ -38,13 +41,13 @@ export const COLUMNS: Col[] = [
       <div className="truncate font-semibold tabular-nums text-slate-800">{r.phone || <span className="font-normal text-slate-300">—</span>}</div>
       {(r.other_phones?.length ?? 0) > 0 && <div className="text-xs text-slate-400">+{r.other_phones.length} more</div>}
     </>, select: "other_phones" },
-  { key: "email", label: "Email", width: 240, def: true, group: "Contact", select: "email_best(email, status, score)", cell: (r) => {
+  { key: "email", label: "Email", width: 240, def: true, group: "Contact", select: "email_best(email, status, score, business_match, match_score)", cell: (r) => {
       const emails = [...new Set([r.email, ...(r.emails ?? [])].filter(Boolean))] as string[];
       const b = r.email_best && r.email_best.status !== "none" ? r.email_best : null;   // the email check's best email
       const shown = b?.email || emails[0];
       return emails.length ? <div className="flex min-w-0 items-center gap-1">
         {b && <span className={`shrink-0 rounded-full px-1.5 text-[11px] font-bold ring-1 ring-inset ${STATUS_STYLE[b.status] ?? STATUS_STYLE.unknown}`}
-                    title={`${STATUS_TEXT[b.status] ?? b.status}: score ${b.score}${statusNote(b.status)}`}>{STATUS_ICON[b.status] ?? "?"}</span>}
+                    title={`${STATUS_TEXT[b.status] ?? b.status}: score ${b.score}${statusNote(b.status)}${matchNote(b.business_match, b.match_score)}`}>{STATUS_ICON[b.status] ?? "?"}</span>}
         <span className="truncate text-slate-700" title={emails.join(", ")}>{shown}</span>
         {emails.length > 1 && <span className="shrink-0 rounded bg-slate-100 px-1 text-xs font-semibold text-slate-500">+{emails.length - 1}</span>}
       </div> : dash;

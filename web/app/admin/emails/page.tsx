@@ -11,10 +11,11 @@ export const dynamic = "force-dynamic";
 
 // Admin > Email check: Hunter-style email verifier.
 //   Verify          one typed email (answer in seconds) and bulk lists (paste / CSV upload, progress, CSV download)
-//   Database emails your companies' emails by keyword / category / place: how many are likely good / deliverable / risky /
-//                   unknown / invalid / not checked, tick rows and validate them
-//   Overview        all emails, full checks, why emails fail, how the score works
-//   How it works    one check live: its stages, how many emails passed / failed each of the 10 steps, every email
+//   Database emails your companies' emails by keyword / category / place / business match: how many are verified /
+//                   unverified / risky / unknown / invalid / not checked, tick rows and validate them
+//   Overview        all emails, business match, full checks, why emails fail
+//   How it works    the score and match rules; one check live: its stages, how many emails passed / failed each of the
+//                   11 steps, every email
 // The checking runs on the PC (engine/email_validate.py --serve, started by the worker); this page adds jobs and
 // shows their progress. Everything runs as the logged-in admin (the layout checked it).
 const TABS = [
@@ -62,7 +63,7 @@ export default async function EmailCheckPage({ searchParams }: {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Email verifier</h1>
           <p className="text-sm text-slate-500">
-            {p ? <><b className="font-semibold text-slate-700">{n(p.likely_good)}</b> likely good · {n(p.deliverable)} deliverable · {n(p.risky)} risky · {n(p.invalid)} invalid · {n(p.unknown)} unknown of {n(p.pairs_total)} collected emails</> : "How genuine is every email?"}
+            {p ? <><b className="font-semibold text-slate-700">{n(p.verified)}</b> verified · {n(p.unverified)} unverified · {n(p.risky)} risky · {n(p.invalid)} invalid · {n(p.unknown)} unknown of {n(p.pairs_total)} collected emails</> : "Does every email really exist?"}
           </p>
         </div>
         <CheckerBadge beats={beats} />

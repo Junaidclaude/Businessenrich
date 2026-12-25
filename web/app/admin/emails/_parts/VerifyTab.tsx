@@ -4,19 +4,21 @@ import AutoRefresh from "@/components/admin/AutoRefresh";
 import BulkVerifyForm from "@/components/admin/BulkVerifyForm";
 import SubmitButton from "@/components/admin/SubmitButton";
 import {
-  ITEM_SELECT, JOB_SELECT, MAILBOX_NOTE, REASON_TONE, STATUS_TEXT, TONE_STYLE, mailboxTested, mainReason, reasonText, type VerifyItem, type VerifyJob,
+  ITEM_SELECT, JOB_SELECT, MAILBOX_NOTE, OLD_STATUSES, REASON_TONE, STATUS_TEXT, TONE_STYLE, mailboxTested, mainReason, reasonText, type VerifyItem, type VerifyJob,
 } from "@/lib/emailCheck";
 import { stepStates } from "@/lib/emailSteps";
 import { stopVerifyJob, verifyList, verifyOne } from "../actions";
-import { CheckList, ScoreCell, ScoreTable, StepDots, StepDotsHead, Stepper } from "./steps";
+import { CheckList, MatchCell, MatchTable, ScoreCell, ScoreTable, StepDots, StepDotsHead, Stepper } from "./steps";
 import {
   Bar, JobPill, OfflineNote, Pager, ReasonChip, STATUS_BAR, StackBar, StatusBadge, btnGhost, btnPrimary, card, input, label, n, one, td, th, when,
 } from "./ui";
 
 type SP = Record<string, string | string[] | undefined>;
 const PAGE = 50;
-// valid = checked with the old rules (before rules v2): shown only when a list still has some
-const ITEM_STATUSES = ["likely_good", "deliverable_unverified", "risky", "invalid", "unknown", "valid", "pending"] as const;
+// rules v6 statuses, then those of older rules (likely_good, deliverable_unverified, valid): do not contact, older
+// rules and pending are shown only when a list still has some
+const ITEM_STATUSES = ["verified", "unverified", "risky", "invalid", "unknown", "suppressed", "likely_good", "deliverable_unverified", "valid", "pending"] as const;
+const ALWAYS = ["verified", "unverified", "risky", "invalid", "unknown"];
 const active = (j: VerifyJob | null | undefined) => !!j && (j.status === "queued" || j.status === "running");
 const href = (job: number, change: Record<string, string | number> = {}) => {
   const p = new URLSearchParams({ tab: "verify" });
@@ -29,8 +31,9 @@ const href = (job: number, change: Record<string, string | number> = {}) => {
 function jobCounts(j: VerifyJob) {
   const c = j.counts ?? {};
   const g = (k: string) => Number(c[k] ?? 0);
-  const parts = (["likely_good", "deliverable_unverified", "risky", "invalid", "unknown", "valid"] as const).map((k) => ({ key: k, value: g(k) }));
-  return { parts, total: parts.reduce((a, x) => a + x.value, 0), get: (k: string) => g(k) };
+  const old = OLD_STATUSES.reduce((a, k) => a + g(k), 0);     // checked with older rules
+  const parts = [...["verified", "unverified", "risky", "invalid", "suppressed", "unknown"].map((k) => ({ key: k, value: g(k) })), { key: "old", value: old }];
+  return { parts, total: parts.reduce((a, x) => a + x.value, 0), get: (k: string) => (k === "old" ? old : g(k)) };
 }
 
 function ResultCard({ item, job }: { item: VerifyItem | null; job: VerifyJob }) {
@@ -62,7 +65,8 @@ function ResultCard({ item, job }: { item: VerifyItem | null; job: VerifyJob }) 
         </div>
         <div className="shrink-0 text-right">
           <StatusBadge s={item.status} big tested={mailboxTested(item.reasons)} />
-          <div className="mt-1 text-xs text-slate-500">score <b className="text-slate-900"><ScoreCell score={item.score} reasons={item.reasons} business={business} status={item.status} /></b>/100</div>
+          <div className="mt-1 text-xs text-slate-500">score <b className="text-slate-900"><ScoreCell score={item.score} reasons={item.reasons} status={item.status} /></b>/100</div>
+          {business && item.business_match && <div className="mt-1"><MatchCell match={item.business_match} score={item.match_score} reasons={item.reasons} /></div>}
         </div>
       </div>
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100" role="img" aria-label={`score ${item.score} of 100`}>
@@ -81,8 +85,13 @@ function ResultCard({ item, job }: { item: VerifyItem | null; job: VerifyJob }) 
                    info={{ domain: item.domain, mx: item.mx_provider, suggestion: item.suggestion }} />
       </div>
       <div className="rounded-md border border-slate-100 p-3">
-        <ScoreTable reasons={item.reasons} business={business} status={item.status} score={item.score} />
+        <ScoreTable reasons={item.reasons} status={item.status} score={item.score} />
       </div>
+      {business && item.business_match && (
+        <div className="rounded-md border border-slate-100 p-3">
+          <MatchTable reasons={item.reasons} match={item.business_match} score={item.match_score} />
+        </div>
+      )}
       <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
         <div><dt className={label}>Type</dt><dd className="text-slate-800">{[item.kind === "role" ? "Role address" : item.kind === "personal" ? "Personal" : "General", item.is_free ? "free email" : ""].filter(Boolean).join(" · ") || "—"}</dd></div>
         <div><dt className={label}>In your database</dt><dd className="truncate text-slate-800" title={item.in_db_note}>{item.in_db ? `${n(item.in_db)}× · ${item.in_db_note}` : "not found"}</dd></div>
@@ -90,7 +99,7 @@ function ResultCard({ item, job }: { item: VerifyItem | null; job: VerifyJob }) 
       {others.length > 0 && (
         <div className="flex flex-wrap gap-1">{others.map((r) => <ReasonChip key={r} code={r} />)}</div>
       )}
-      <p className="text-[11px] text-slate-400">Checked {when(item.checked_at)}. {item.status === "valid" ? "Checked with the old rules (before rules v2): check it again. " : ""}{MAILBOX_NOTE}</p>
+      <p className="text-[11px] text-slate-400">Checked {when(item.checked_at)}. {OLD_STATUSES.includes(item.status) ? "Checked with older rules: check it again for the new status. " : ""}{MAILBOX_NOTE}</p>
     </div>
   );
 }
@@ -206,7 +215,7 @@ export default async function VerifyTab({ supabase, sp, online }: { supabase: Su
           )}
           {list.error && <div className="border-b border-slate-100 bg-red-50 px-4 py-2 text-sm text-red-700">{list.error}</div>}
           <div className="flex flex-wrap items-center gap-1 border-b border-slate-100 px-3 py-2 text-sm">
-            {[["", "All", list.pairs_total], ...ITEM_STATUSES.filter((s) => (s !== "pending" && s !== "valid") || counts[s]).map((s) => [s, STATUS_TEXT[s], counts[s]])].map(([v, l, c]) => (
+            {[["", "All", list.pairs_total], ...ITEM_STATUSES.filter((s) => ALWAYS.includes(s) || counts[s]).map((s) => [s, STATUS_TEXT[s], counts[s]])].map(([v, l, c]) => (
               <Link key={String(v)} href={href(list.id, { ist: String(v) })}
                     className={`rounded-md px-2.5 py-1 ${ist === v ? "bg-slate-900 font-semibold text-white" : "text-slate-600 hover:bg-slate-100"}`}>
                 {l} <span className={`tabular-nums ${ist === v ? "text-slate-300" : "text-slate-400"}`}>{n(Number(c))}</span>
@@ -219,10 +228,10 @@ export default async function VerifyTab({ supabase, sp, online }: { supabase: Su
               <thead><tr>
                 {["#", "Email", "Status"].map((h) => <th key={h} className={th}>{h}</th>)}
                 <th className={th}><div className="mb-0.5">Steps</div><StepDotsHead /></th>
-                {["Score", "Why", "Company / website", "In your database"].map((h) => <th key={h} className={th}>{h}</th>)}
+                {["Score", "Match", "Why", "Company / website", "In your database"].map((h) => <th key={h} className={th}>{h}</th>)}
               </tr></thead>
               <tbody>
-                {items.length === 0 && <tr><td colSpan={8} className="px-4 py-10 text-center text-slate-500">Nothing here.</td></tr>}
+                {items.length === 0 && <tr><td colSpan={9} className="px-4 py-10 text-center text-slate-500">Nothing here.</td></tr>}
                 {items.map((x) => (
                   <tr key={x.id} className="hover:bg-slate-50/70">
                     <td className={`${td} w-10 text-xs tabular-nums text-slate-400`}>{x.pos}</td>
@@ -233,7 +242,8 @@ export default async function VerifyTab({ supabase, sp, online }: { supabase: Su
                     <td className={td}><StatusBadge s={x.status} tested={mailboxTested(x.reasons)} /></td>
                     <td className={td}><StepDots states={stepStates(x.reasons, !!(x.company || x.website), x.status === "pending")} reasons={x.reasons ?? []}
                                                  info={{ domain: x.domain, mx: x.mx_provider, suggestion: x.suggestion }} /></td>
-                    <td className={`${td} tabular-nums text-slate-800`}><ScoreCell score={x.score} reasons={x.reasons} business={!!(x.company || x.website)} pending={x.status === "pending"} status={x.status} /></td>
+                    <td className={`${td} tabular-nums text-slate-800`}><ScoreCell score={x.score} reasons={x.reasons} pending={x.status === "pending"} status={x.status} /></td>
+                    <td className={td}>{x.status === "pending" ? "" : <MatchCell match={x.business_match} score={x.match_score} reasons={x.reasons} />}</td>
                     <td className={`${td} max-w-[280px]`}><ReasonChip code={mainReason(x.reasons, x.status, !!(x.company || x.website))} /></td>
                     <td className={`${td} max-w-[200px] truncate text-xs text-slate-600`} title={[x.company, x.website].filter(Boolean).join(" · ")}>{[x.company, x.website].filter(Boolean).join(" · ") || "—"}</td>
                     <td className={`${td} max-w-[220px] truncate text-xs text-slate-600`} title={x.in_db_note}>{x.in_db ? x.in_db_note : "—"}</td>
@@ -281,15 +291,16 @@ export default async function VerifyTab({ supabase, sp, online }: { supabase: Su
                         return (
                           <div className="flex items-center gap-2">
                             <StatusBadge s={x.status} tested={mailboxTested(x.reasons)} />
-                            <span className="text-xs text-slate-500">score <b className="text-slate-900"><ScoreCell score={x.score} reasons={x.reasons} business={!!(x.company || x.website)} status={x.status} /></b></span>
+                            <span className="text-xs text-slate-500">score <b className="text-slate-900"><ScoreCell score={x.score} reasons={x.reasons} status={x.status} /></b></span>
                           </div>
                         );
                       })() : done && (j.pairs_total > 0) ? (
                         <div className="space-y-1">
                           <StackBar total={c.total} parts={c.parts} />
                           <div className="text-[11px] tabular-nums text-slate-500">
-                            ✓ {n(c.get("likely_good"))} · ✉ {n(c.get("deliverable_unverified"))} · ! {n(c.get("risky"))} · ✕ {n(c.get("invalid"))}
-                            {c.get("unknown") ? ` · ? ${n(c.get("unknown"))} unknown` : ""}{c.get("valid") ? ` · ${n(c.get("valid"))} valid (old rules)` : ""}
+                            ✓ {n(c.get("verified"))} · ✉ {n(c.get("unverified"))} · ! {n(c.get("risky"))} · ✕ {n(c.get("invalid"))}
+                            {c.get("unknown") ? ` · ? ${n(c.get("unknown"))} unknown` : ""}{c.get("suppressed") ? ` · ⊘ ${n(c.get("suppressed"))} do not contact` : ""}
+                            {c.get("old") ? ` · ${n(c.get("old"))} older rules` : ""}
                           </div>
                         </div>
                       ) : j.error ? <span className="block max-w-56 truncate text-xs text-red-600" title={j.error}>{j.error}</span> : <span className="text-xs text-slate-400">—</span>}

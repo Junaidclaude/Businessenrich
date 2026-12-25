@@ -4,6 +4,7 @@ The SMTP test talks to a FAKE mail server on this PC (127.0.0.1), never to a rea
 """
 import socketserver
 import threading
+import time
 
 import email_rules as R
 import email_smtp as S
@@ -61,22 +62,29 @@ check("initials with 'of'", R.name_match("House of Travel", "hot"), 2)
 check("initials + word in the address", R.analyse("uchskaleen.information@ed.act.edu.au", "kaleenhs.act.edu.au",
                                                  "University of Canberra High School Kaleen").name_level, 2)
 
-print("scores")
+def m(f):
+    """(match_score, business_match) of a company's email: rules v6 keep it apart from the mailbox score"""
+    return R.match(f)[:2]
+
+
+print("scores (rules v6: score = is the mailbox there; the business match is a number of its own)")
+check("the tests add up to 100", sum(R.POINTS.values()), 100)
 f, r = run("info@smithplumbing.com.au", "https://www.smithplumbing.com.au", "Smith Plumbing", sources=["meta"])
-check("own domain + MX = likely good", r[0], "likely_good")
+check("own domain + MX = unverified 30 (mailbox not tested), match high", (r[:2], m(f)), (("unverified", 30), (88, "high")))
 f, r = run("smithplumbing@gmail.com", "https://smithplumbing.com.au", "Smith Plumbing", sources=["meta"])
-check("gmail with business name, only on Facebook: capped 69", (r[:2], "free_not_on_site" in r[2]), (("deliverable_unverified", 69), True))
+check("gmail with business name, only on Facebook: match capped 69 (medium)", (r[:2], m(f), "free_not_on_site" in r[2]),
+      (("unverified", 30), (69, "medium"), True))
 f, r = run("smithplumbing@gmail.com", "https://smithplumbing.com.au", "Smith Plumbing", sources=["website"])
-check("gmail with business name, on its own website = likely good", r[0], "likely_good")
+check("gmail with business name, on its own website = match high", (r[0], m(f)), ("unverified", (82, "high")))
 f, r = run("smithplumbing@gmail.com", "https://smithplumbing.com.au", "Smith Plumbing", sources=["website_old"])
-check("old Google scraper found it on the website = own website", r[0], "likely_good")
+check("old Google scraper found it on the website = own website", m(f), (82, "high"))
 f = R.analyse("smithplumbing@gmail.com", R.own_site("https://facebook.com/smithplumbing", ""), "Smith Plumbing", sources=["website_old"])
-check("'website' is a Facebook page (as the checker sees it): not its own website", (R.score(f, OK_DNS)[0], f.on_own_site),
-      ("deliverable_unverified", False))
+check("'website' is a Facebook page (as the checker sees it): not its own website, match capped", (m(f), f.on_own_site),
+      ((69, "medium"), False))
 f, r = run("info@smithplumbing.com.au", "https://smithplumbing.com.au", "Smith Plumbing", sources=["meta"])
-check("own-domain email from Facebook only: not capped", r[0], "likely_good")
+check("own-domain email from Facebook only: not capped", m(f), (88, "high"))
 f, r = run("kd77@gmail.com", "https://smithplumbing.com.au", "Smith Plumbing")
-check("gmail without the name: no minus, deliverable", r[:2], ("deliverable_unverified", 55))
+check("gmail without the name: no minus (match 55 medium)", (r[:2], m(f)), (("unverified", 30), (55, "medium")))
 f, r = run("example@mysite.com", "https://shop.com.au", "Shop")
 check("template address", r, ("invalid", 0, ["placeholder"]))
 f, r = run("impallari@gmail.com", "https://shop.com.au", "Shop")
@@ -84,11 +92,11 @@ check("font designer", r[2], ["third_party_known"])
 f, r = run("noreply@shop.com.au", "https://shop.com.au", "Shop")
 check("no-reply = do not contact (suppressed), not invalid", (r, R.do_not_contact(r[0], r[2])), (("suppressed", 0, ["no_reply"]), True))
 f, r = run("info@shop.com.au", "https://shop.com.au", "Shop", dns={"status": "nxdomain"})
-check("domain does not exist", r, ("invalid", 2, ["domain_not_found"]))
+check("domain does not exist = invalid 0", r, ("invalid", 0, ["domain_not_found"]))
 f, r = run("info@shop.com.au", "https://shop.com.au", "Shop", dns=None)
-check("no DNS yet = unknown", r[0], "unknown")
+check("no DNS yet = unknown 15 (format + spelling + blocklist)", (r[:2], R.main_reason(r[2], r[0])), (("unknown", 15), "dns_not_checked"))
 f, r = run("info@shop.com.au", "https://shop.com.au", "Shop", dns={"status": "no_mx"})
-check("no MX, only an A record = warning, deliverable 60", r[:2], ("deliverable_unverified", 60))
+check("no MX, only an A record = unverified 25 (5 points, not 10)", (r[:2], R.main_reason(r[2], r[0])), (("unverified", 25), "no_mx"))
 f, r = run("info@shop.com.au", "https://shop.com.au", "Shop", dns={"status": "servfail"})
 check("server failure, own domain = unknown", (r[0], R.main_reason(r[2], r[0])), ("unknown", "dns_failed"))
 f, r = run("info@other.com.au", "https://shop.com.au", "Shop", dns={"status": "servfail"})
@@ -96,39 +104,41 @@ check("server failure, other domain = unknown, not invalid", r[0], "unknown")
 f, r = run("j.smith@shop.com.au", "https://shop.com.au", "Shop", people=[("john", "smith")])
 check("person on the site (last name)", ("named_match" in r[2], f.kind), (True, "personal"))
 f, r = run("info@shop.com.au", "https://shop.com.au", "Shop", smtp="rejected")
-check("mailbox rejected", r[2], ["mailbox_not_found"])
+check("mailbox rejected", r, ("invalid", 0, ["mailbox_not_found"]))
 f, r = run("nowra@shop.com.au", "https://shop.com.au", "Shop Nowra", places=["Nowra"])
 check("branch", "branch_match" in r[2], True)
 
-print("website name / other ending / name split over the email")
+print("website name / other ending / name split over the email (business match)")
 f, r = run("info@zambrero.com", "https://www.zambrero.com.au", "Zambrero Belconnen")
-check("same name, other ending = same domain", (f.rel, r[0]), ("match", "likely_good"))
+check("same name, other ending = same domain", (f.rel, r[0], m(f)), ("match", "unverified", (85, "high")))
 f = R.analyse("info@ambulance.vic.gov.au", "ambulance.nsw.gov.au", "Ambulance Station")
 check("same name in another state's gov domain = not the same", f.rel, "other")
 f, r = run("info_blch@ed.act.edu.au", "http://www.blch.act.edu.au", "Belconnen High School", sources=["meta"])
-check("website name in the address", (r[0], "site_name_match" in r[2]), ("likely_good", True))
+check("website name in the address", (m(f), "site_name_match" in r[2]), ((80, "high"), True))
 f, r = run("mhrt-mhrt@health.nsw.gov.au", "http://www.mhrt.nsw.gov.au", "Mental Health Review Tribunal")
-check("website name = not random", (r[0], "random_looking" in r[2]), ("likely_good", False))
+check("website name = not random", (m(f), "random_looking" in r[2]), ((77, "high"), False))
 f, r = run("enquiries@stjohn.org.au", "http://www.stjohnact.com.au", "St John Ambulance ACT", sources=["meta"])
-check("parent organisation domain", (r[0], "site_name_match" in r[2]), ("likely_good", True))
+check("parent organisation domain", (m(f), "site_name_match" in r[2]), ((80, "high"), True))
 f, r = run("andrew.leigh.mp@aph.gov.au", "", "Andrew Leigh MP", sources=["meta"])
-check("name split over the address", (r[0], "name_match" in r[2]), ("likely_good", True))
+check("name split over the address", (m(f), "name_match" in r[2]), ((80, "high"), True))
 f, r = run("christina@tinataylor.com.au", "https://www.christinataylortherapy.com.au", "Christina Taylor Therapy")
-check("first name + domain surname", r[0], "likely_good")
+check("first name + domain surname", m(f)[1], "high")
 f, r = run("tina@tinataylor.com.au", "http://www.enhancingdesire.com.au", "Enhancing Desire Relationship Therapy")
-check("unrelated domain stays risky", (r[0], "other_domain" in r[2]), ("risky", True))
+check("unrelated domain = match low; the mailbox score does not change", (r[:2], m(f), "other_domain" in r[2]),
+      (("unverified", 30), (45, "low"), True))
 f, r = run("kbcafe2019@gmail.com", "https://kbcafe.com.au", "Kingston Beach Cafe", sources=["website"])
-check("gmail with the website name (found on the site)", r[0], "likely_good")
+check("gmail with the website name (found on the site)", m(f), (82, "high"))
 f, r = run("devanaescapecanberra@gmail.com", "http://devanaescape.com.au", "Sui Massage & Day Spa", sources=["meta"])
-check("gmail = website name, website not the business", (r[:2], f.name_level), (("deliverable_unverified", 68), 1))
+check("gmail = website name, website not the business", (m(f), f.name_level), ((68, "medium"), 1))
 f, r = run("placeholderprofilellm@gmail.com", "https://shop.com.au", "Shop")
 check("placeholder word inside", r[2], ["placeholder"])
 f, r = run("mymail@mailservice.com", "https://livingwellpsych.com.au", "Living Well Psychology")
 check("template 'mymail@'", r[2], ["placeholder"])
 f, r = run("xkcdqwrtzp@gmail.com", "https://shop.com.au", "Shop")
-check("random gmail = risky, 40", ("random_looking" in r[2], r[0], r[1]), (True, "risky", 40))
+check("random gmail = a flag only: unverified 30, no points lost", ("random_looking" in r[2], r[:2], m(f)),
+      (True, ("unverified", 30), (55, "medium")))
 
-print("sharing")
+print("sharing (business match)")
 pairs = []
 for i in range(5):     # the same designer email on 5 unrelated businesses
     site = f"business{i}.com.au"
@@ -137,8 +147,9 @@ for i in range(4):     # a chain: 4 branches, email on their own domain
     pairs.append((R.analyse("info@headspace.org.au", "headspace.org.au", f"headspace Town{i}"), 10 + i,
                   "headspace.org.au", f"headspace Town{i}"))
 R.apply_sharing(pairs)
-check("designer email on 5 businesses", (pairs[0][0].share_rule, R.score(pairs[0][0], OK_DNS)[0]), ("third_party", "risky"))
-check("chain on its own domain", (pairs[6][0].share_rule, R.score(pairs[6][0], OK_DNS)[0]), ("chain", "likely_good"))
+check("designer email on 5 businesses: match 0 low (the mailbox may still exist)",
+      (pairs[0][0].share_rule, R.score(pairs[0][0], OK_DNS)[0], m(pairs[0][0])), ("third_party", "unverified", (0, "low")))
+check("chain on its own domain", (pairs[6][0].share_rule, m(pairs[6][0])), ("chain", (85, "high")))
 
 pairs = []
 for i in range(5):     # the designer's address on 5 client businesses + the designer's own listing
@@ -146,49 +157,67 @@ for i in range(5):     # the designer's address on 5 client businesses + the des
     pairs.append((R.analyse("hello@pixelcraft.com", site, f"Client{i} Dental"), i, site, f"Client{i} Dental"))
 pairs.append((R.analyse("hello@pixelcraft.com", "", "Pixelcraft Web Studio"), 9, "", "Pixelcraft Web Studio"))
 R.apply_sharing(pairs)
-check("owner of a shared address", (pairs[5][0].share_rule, R.score(pairs[5][0], OK_DNS)[0]), ("shared_owner", "likely_good"))
-check("its clients", (pairs[0][0].share_rule, R.score(pairs[0][0], OK_DNS)[0]), ("third_party", "risky"))
+check("owner of a shared address", (pairs[5][0].share_rule, m(pairs[5][0])), ("shared_owner", (77, "high")))
+check("its clients", (pairs[0][0].share_rule, m(pairs[0][0])), ("third_party", (0, "low")))
 pairs = [(R.analyse("kd77@gmail.com", "smithplumbing.com.au", "Smith Plumbing"), 1, "smithplumbing.com.au", "Smith Plumbing"),
          (R.analyse("kd77@gmail.com", "joneselectrical.com.au", "Jones Electrical"), 2, "joneselectrical.com.au", "Jones Electrical")]
 R.apply_sharing(pairs)
-check("2 unrelated businesses -10", (pairs[0][0].share_rule, R.score(pairs[0][0], OK_DNS)[:2]), ("shared_unrelated", ("risky", 45)))
+check("2 unrelated businesses -10", (pairs[0][0].share_rule, m(pairs[0][0])), ("shared_unrelated", (45, "low")))
 pairs = [(R.analyse("sales@axisdigital.com.au", "iphonerepair.com.au", "iPhone Repair Canberra"), 1, "iphonerepair.com.au", "iPhone Repair Canberra"),
          (R.analyse("sales@axisdigital.com.au", "applefix.com.au", "Apple Fix Canberra"), 2, "applefix.com.au", "Apple Fix Canberra")]
 R.apply_sharing(pairs)
-check("2 listings on a parent domain = risky, not invalid", (pairs[0][0].share_rule, R.score(pairs[0][0], OK_DNS)[:2]),
-      ("shared_unrelated", ("risky", 45)))
+check("2 listings on a parent domain = match low, not invalid", (pairs[0][0].share_rule, R.score(pairs[0][0], OK_DNS)[0], m(pairs[0][0])),
+      ("shared_unrelated", "unverified", (45, "low")))
 
-print("email on its own (typed / uploaded, no business)")
+print("email on its own (typed / uploaded, no business): no business match")
 def alone(raw, dns=OK_DNS, smtp=""):
     return R.score(R.analyse(raw, "", ""), dns, smtp, business=False, published=False)
-check("domain takes mail = deliverable 65 (never 'verified')", alone("info@smithplumbing.com.au")[:2], ("deliverable_unverified", 65))
+check("domain takes mail = unverified 30 (never verified without the mailbox test)", alone("info@smithplumbing.com.au")[:2], ("unverified", 30))
 check("gmail = same, free shown, no minus", (alone("jane.smith@gmail.com")[:2], "free_email" in alone("jane.smith@gmail.com")[2]),
-      (("deliverable_unverified", 65), True))
-check("random-looking = risky", alone("xkcdqwrtzp@gmail.com")[0], "risky")
-check("no mail server = risky", alone("info@shop.com.au", {"status": "no_mx"})[0], "risky")
+      (("unverified", 30), True))
+check("random-looking = a flag, no points lost", (alone("xkcdqwrtzp@gmail.com")[:2], "random_looking" in alone("xkcdqwrtzp@gmail.com")[2]),
+      (("unverified", 30), True))
+check("no MX record, only an address = unverified 25", alone("info@shop.com.au", {"status": "no_mx"})[:2], ("unverified", 25))
 check("server failure = unknown, not invalid", alone("info@shop.com.au", {"status": "servfail"})[0], "unknown")
-check("timeout = unknown, no DNS points", alone("info@shop.com.au", {"status": "error"})[:2], ("unknown", 50))
+check("timeout = unknown 15, no DNS points", alone("info@shop.com.au", {"status": "error"})[:2], ("unknown", 15))
 check("domain missing = invalid", alone("info@shop.com.au", {"status": "nxdomain"})[2], ["domain_not_found"])
 check("typo = invalid + hint", (alone("info@gmail.con")[0], R.analyse("info@gmail.con", "", "").suggestion), ("invalid", "info@gmail.com"))
 check("not looked up yet = unknown", alone("info@shop.com.au", None)[0], "unknown")
 check("throw-away = invalid", alone("x@mailinator.com")[2], ["disposable"])
+check("no business = no business match", R.match(R.analyse("info@shop.com.au", "", ""), business=False), (0, "", []))
 
-print("typed / uploaded emails: no 'valid' without the mailbox being confirmed")
-check("two look-alike gmail addresses: both deliverable, not verified", [alone(e)[:2] for e in ("jo.sample@gmail.com", "jo.sampel@gmail.com")],
-      [("deliverable_unverified", 65), ("deliverable_unverified", 65)])
-check("main reason (typed) = domain takes mail", R.main_reason(alone("jo.sample@gmail.com")[2], "deliverable_unverified", business=False), "mx_ok")
+print("rules v6: only the mailbox test makes an email verified")
+NORMAL = {"status": "ok", "catch_all": "normal"}      # our check found that this domain refuses a made-up address
+def box(smtp, dns=OK_DNS, raw="jane@shop.com.au"):
+    s = alone(raw, dns, smtp)
+    return s[0], s[1], R.main_reason(s[2], s[0], business=False)
+check("accepted + a made-up address refused = verified 100", box("accepted", NORMAL), ("verified", 100, "mailbox_ok"))
+check("accepted, made-up-address test unclear = verified 90", (box("accepted"), "catch_all_unclear" in alone("jane@shop.com.au", smtp="accepted")[2]),
+      (("verified", 90, "mailbox_ok"), True))
+check("accept-all server = risky 50", box("catch_all"), ("risky", 50, "accept_all"))
+check("server answered, no clear yes or no = unknown 40", box("unknown"), ("unknown", 40, "smtp_unknown"))
+check("no mail server reached = unknown 30", box("no_connect"), ("unknown", 30, "smtp_no_connect"))
+check("mail server said no = invalid 0", box("rejected"), ("invalid", 0, "mailbox_not_found"))
+check("not tested = unverified 30", box(""), ("unverified", 30, "mailbox_not_checked"))
+check("random-looking but accepted = verified (random is only a flag)", box("accepted", NORMAL, "xkcdqwrtzp@gmail.com")[:2], ("verified", 100))
+check("only an A record + accepted = verified 85", box("accepted", {"status": "no_mx"})[:2], ("verified", 85))
+check("near-miss domain + accepted = verified 95 (spelling 0)", box("accepted", NORMAL, "jo@bigpnd.com")[:2], ("verified", 95))
+check("accepted never saves a hard fail", box("accepted", raw="x@mailinator.com")[:2], ("invalid", 0))
+
+print("typed / uploaded emails: no 'verified' without the mailbox test")
+check("two look-alike gmail addresses: both unverified 30", [alone(e)[:2] for e in ("jo.sample@gmail.com", "jo.sampel@gmail.com")],
+      [("unverified", 30), ("unverified", 30)])
+check("main reason (typed) = mailbox not checked", R.main_reason(alone("jo.sample@gmail.com")[2], "unverified", business=False), "mailbox_not_checked")
 f, r = run("tradie4521@gmail.com", "https://shop.com.au", "Shop")
-check("main reason (business, gmail alone) = free email, no minus", (r[0], R.main_reason(r[2], r[0])), ("deliverable_unverified", "free_email"))
+check("main reason (business, gmail alone) = free email, no minus", (r[0], R.main_reason(r[2], r[0])), ("unverified", "free_email"))
 f, r = run("priya@otherfirm.com.au", "https://shop.com.au", "Shop", people=[("priya", "")])
 f2, r2 = run("priya@otherfirm.com.au", "https://shop.com.au", "Shop")
-check("named match: +15 on top of the domain points (no cap)", (r[1] - r2[1], "named_match" in r[2]), (15, True))
+check("named match: +15 business match, the mailbox score stays the same", (R.match(f)[0] - R.match(f2)[0], r[1] - r2[1], "named_match" in r[2]),
+      (15, 0, True))
 check("letters + digits without a vowel = random", [R.looks_random(x) for x in ("xq7zkw9p", "tradie4521", "nswrfs", "b2b4you")],
       [True, False, False, False])
-check("mail server said yes = likely good (SMTP is off: never happens now)", alone("jane@shop.com.au", smtp="accepted")[:2], ("likely_good", 80))
-check("mail server said no = invalid", alone("jane@shop.com.au", smtp="rejected")[:2], ("invalid", 2))
-check("random stays risky", alone("xkcdqwrtzp@gmail.com")[0], "risky")
 f = R.analyse("info@shop.com.au", "shop.com.au", "Shop")
-check("typed with its company: at most 69, deliverable", R.score(f, OK_DNS, published=False)[:2], ("deliverable_unverified", 69))
+check("typed with its company: unverified 30, match high", (R.score(f, OK_DNS, published=False)[:2], m(f)), (("unverified", 30), (85, "high")))
 
 print("rules v2: glued text, suggestions only, named match, sources, evidence")
 f = R.analyse("name@harbourplumbing.com.auimportant", "", "")
@@ -200,21 +229,21 @@ check("typo: suggested, never changed", (f.hard, f.suggestion, f.email), ("typo_
 f, r = run("priya@shop.com.au", "https://shop.com.au", "Shop", people=[("priya", "")])
 check("first name of a person on the site = named match", "named_match" in r[2], True)
 f, r = run("pnaidu88@gmail.com", "https://shop.com.au", "Shop", people=[("priya", "naidu")], sources=["website"])
-check("gmail with a person's last name, on the site: +15 -> likely good 75", r[:2], ("likely_good", 75))
+check("gmail with a person's last name, on the site: +15 -> match 75 high", m(f), (75, "high"))
 f, r = run("ann@shop.com.au", "https://shop.com.au", "Shop", people=[("jo", "ng")])
 check("2-letter names never match", "named_match" in r[2], False)
 f, r = run("hello@gmail.com", "https://shop.com.au", "Shop", sources=["meta", "website_old", "website"])
-check("same email in Overture + Google + website = +15", ("all_sources_agree" in r[2], r[1]), (True, 75))
+check("same email in Overture + Google + website = +15", ("all_sources_agree" in r[2], m(f)), (True, (75, "high")))
 f, r = run("hello@gmail.com", "https://shop.com.au", "Shop", sources=["foursquare", "website_old"])
-check("2 of 3 agree = +10 (v3: website_old is 'found on the website' too, +5)", ("sources_agree" in r[2], r[1]), (True, 70))
+check("2 of 3 agree = +10 (website_old is 'found on the website' too, +5)", ("sources_agree" in r[2], m(f)), (True, (70, "high")))
 ev = [{"page_url": "https://client.com.au/", "method": "text", "page_type": "footer", "in_footer": True, "credit": True}]
 f = R.analyse("studio@pixelweb.com.au", "client.com.au", "Client Cafe", evidence=ev)
-check("in 'designed by' text = footer credit, risky", (f.credit, R.score(f, OK_DNS)[0], "footer_credit" in R.score(f, OK_DNS)[2]),
-      (True, "risky", True))
+check("in 'designed by' text = footer credit, match low", (f.credit, m(f), "footer_credit" in R.score(f, OK_DNS)[2]),
+      (True, (5, "low"), True))
 ev = [{"page_url": "https://shop.com.au/contact-us", "method": "mailto", "page_type": "contact", "in_footer": False, "credit": False}]
 f, r = run("hello@gmail.com", "https://shop.com.au", "Shop")
 f2 = R.analyse("hello@gmail.com", "shop.com.au", "Shop", evidence=ev)
-check("mailto on the contact page = +5", R.score(f2, OK_DNS)[1] - r[1], 5)
+check("mailto on the contact page = +5 business match", R.match(f2)[0] - R.match(f)[0], 5)
 pairs = [(R.analyse("web@agency.com.au", f"site{i}.com.au", f"Firm{i}",
                     evidence=[{"page_url": f"https://site{i}.com.au/", "method": "text", "page_type": "other",
                                "in_footer": False, "credit": False}]), i, f"site{i}.com.au", f"Firm{i}") for i in range(3)]
@@ -222,23 +251,26 @@ R.apply_sharing(pairs)
 check("seen on 3 different websites = third party", pairs[0][0].share_rule, "third_party")
 
 print("steps (the website's pass / warning / fail view)")
-def st(raw, site="", name="", dns=OK_DNS, business=True):
-    reasons = run(raw, site, name, dns)[1][2] if business else alone(raw, dns)[2]
+def st(raw, site="", name="", dns=OK_DNS, business=True, smtp=""):
+    reasons = run(raw, site, name, dns, smtp=smtp)[1][2] if business else alone(raw, dns, smtp)[2]
     return R.steps(reasons, business)
+check("11 steps, in order", R.STEPS, ("format", "spelling", "blocklist", "domain", "mail_server", "smtp", "mailbox", "catch_all",
+                                      "looks_real", "business", "shared"))
 s = st("logo@2x.png")
 check("file name: format fails, rest not reached", (s["format"], s["spelling"], s["shared"]), ("fail", "skip", "skip"))
 s = st("info@gmail.con", business=False)
 check("typo: spelling fails after format passed", (s["format"], s["spelling"], s["domain"]), ("pass", "fail", "skip"))
 s = st("x@mailinator.com", business=False)
-check("throw-away: blocklist fails", (s["template"], s["blocklist"]), ("skip", "fail"))
+check("throw-away: blocklist fails", (s["spelling"], s["blocklist"], s["domain"]), ("pass", "fail", "skip"))
 s = st("example@mysite.com", business=False)
-check("template address: template fails", (s["blocklist"], s["template"], s["domain"]), ("pass", "fail", "skip"))
+check("template address: blocklist fails", (s["spelling"], s["blocklist"], s["domain"]), ("pass", "fail", "skip"))
 s = st("info@shop.com.au", dns={"status": "nxdomain"}, business=False)
-check("missing domain: gates 1-4 pass, domain fails", (s["template"], s["domain"], s["mail_server"]), ("pass", "fail", "skip"))
+check("missing domain: steps 1-3 pass, domain fails", (s["blocklist"], s["domain"], s["mail_server"]), ("pass", "fail", "skip"))
 s = st("info@shop.com.au", dns={"status": "null_mx"}, business=False)
 check("takes no email: domain passes, mail server fails", (s["domain"], s["mail_server"]), ("pass", "fail"))
 s = st("info@shop.com.au", "shop.com.au", "Shop")
-check("good business email: all pass, mailbox not tested", (set(s.values()) - {"pass"}, s["mailbox"]), ({"off"}, "off"))
+check("good business email: all pass, the 3 mailbox steps not tested", (set(s.values()) - {"pass"}, s["smtp"], s["mailbox"], s["catch_all"]),
+      ({"off"}, "off", "off", "off"))
 s = st("info@shop.com.au", business=False)
 check("on its own: business + shared not compared", (s["business"], s["shared"]), ("off", "off"))
 s = st("info@shop.com.au", "other.com.au", "Bakery Cafe", dns={"status": "no_mx"})
@@ -252,6 +284,16 @@ check("free mail without the name = warning", R.steps(["free_email", "mx_ok"])["
 s = st("name@site.com.auimportant", business=False)
 check("glued text: format fails", (s["format"], s["spelling"]), ("fail", "skip"))
 check("tally", R.step_tally([(["bad_format"], True), (["domain_match", "mx_ok"], True)])["domain"], {"skip": 1, "pass": 1})
+for what, dns, smtp, want in (
+        ("verified", NORMAL, "accepted", ("pass", "pass", "pass")),
+        ("accepted, made-up-address test unclear", OK_DNS, "accepted", ("pass", "pass", "unknown")),
+        ("accept-all server", OK_DNS, "catch_all", ("pass", "warn", "warn")),
+        ("no clear answer", OK_DNS, "unknown", ("pass", "unknown", "off")),
+        ("no mail server reached", OK_DNS, "no_connect", ("unknown", "unknown", "off")),
+        ("mailbox does not exist", OK_DNS, "rejected", ("pass", "fail", "skip")),
+        ("not tested", OK_DNS, "", ("off", "off", "off"))):
+    s = st("jane@shop.com.au", dns=dns, smtp=smtp, business=False)
+    check(f"mailbox steps, {what}: smtp / mailbox / catch_all", (s["smtp"], s["mailbox"], s["catch_all"]), want)
 
 print("evidence: designer credit goes to the right email; one row per email")
 import email_evidence as EE  # noqa: E402
@@ -276,36 +318,37 @@ check("self-credit ('website by' its own name) costs nothing", "footer_credit" i
 
 print("unreachable domain: no DNS answer on 5 runs over 14+ days")
 f, r = run("info@shop.com.au", "https://shop.com.au", "Shop", dns={"status": "unreachable"})
-check("own domain, unreachable = risky at most 49, never invalid", (r[0], r[1] <= 49, R.main_reason(r[2], r[0])), ("risky", True, "unreachable_domain"))
+check("own domain, unreachable = risky 15, never invalid", (r[:2], R.main_reason(r[2], r[0])), (("risky", 15), "unreachable_domain"))
 s = R.steps(r[2])
 check("unreachable: domain warns, mail server unknown", (s["domain"], s["mail_server"]), ("warn", "unknown"))
 check("typed, unreachable = risky", alone("jo@shop.com.au", {"status": "unreachable"})[0], "risky")
 
-print("rules v3: domain one letter away (near_site_domain / near_provider_domain): -25 and a fix, never invalid")
+print("rules v3: domain one letter away (near_site_domain / near_provider_domain): spelling 0, a fix suggested, never invalid")
 f, r = run("orders@bluegumbakry.com.au", "https://bluegumbakery.com.au", "Blue Gum Bakery")
-check("1. own website, one letter missing", (f.near, f.suggestion, r[0], r[1]),
-      ("near_site_domain", "orders@bluegumbakery.com.au", "deliverable_unverified", 52))
+check("1. own website, one letter missing", (f.near, f.suggestion, r[:2], m(f)),
+      ("near_site_domain", "orders@bluegumbakery.com.au", ("unverified", 25), (52, "medium")))
 f, r = run("info@smtihplumbing.com.au", "https://smithplumbing.com.au", "Smith Plumbing")
-check("2. own website, two letters swapped", (f.near, f.suggestion, r[0], r[1]),
-      ("near_site_domain", "info@smithplumbing.com.au", "risky", 20))
+check("2. own website, two letters swapped", (f.near, f.suggestion, r[:2], m(f)),
+      ("near_site_domain", "info@smithplumbing.com.au", ("unverified", 25), (20, "low")))
 f = R.analyse("jo@bigpnd.com", "", "")
 check("3. big provider (bigpond), typed on its own", (f.near, f.suggestion, alone("jo@bigpnd.com")[:2]),
-      ("near_provider_domain", "jo@bigpond.com", ("risky", 40)))
+      ("near_provider_domain", "jo@bigpond.com", ("unverified", 25)))
 f, r = run("sales@optusnett.com.au", "https://bluegumbakery.com.au", "Blue Gum Bakery")
-check("4. big provider (optusnet), on a business", (f.near, f.suggestion, r[0], "near_provider_domain" in r[2]),
-      ("near_provider_domain", "sales@optusnet.com.au", "risky", True))
+check("4. big provider (optusnet), on a business", (f.near, f.suggestion, r[0], m(f), "near_provider_domain" in r[2]),
+      ("near_provider_domain", "sales@optusnet.com.au", "unverified", (45, "low"), True))
 f, r = run("info@bluegumbakery.com.au", "https://bluegumbakery.com.au", "Blue Gum Bakery")
 f2, r2 = run("sales@mail.bluegumbakery.com.au", "https://bluegumbakery.com.au", "Blue Gum Bakery")
-check("5. same domain or its mail. subdomain = no flag", (f.near, r[0], f2.near, r2[0]), ("", "likely_good", "", "likely_good"))
+check("5. same domain or its mail. subdomain = no flag", (f.near, r[:2], m(f)[1], f2.near, r2[:2], m(f2)[1]),
+      ("", ("unverified", 30), "high", "", ("unverified", 30), "high"))
 f = R.analyse("jo@ymail.com", "", "")
-check("6. ymail.com (1 letter from gmail.com, but a real provider) = no flag", (f.near, alone("jo@ymail.com")[0]),
-      ("", "deliverable_unverified"))
+check("6. ymail.com (1 letter from gmail.com, but a real provider) = no flag", (f.near, alone("jo@ymail.com")[:2]), ("", ("unverified", 30)))
 f = R.analyse("jo@gnail.com", "", "")
-check("old typo list wins: gnail.com stays invalid (hard fail), not -25", (f.hard, f.near, alone("jo@gnail.com")[:2]),
+check("old typo list wins: gnail.com stays invalid (hard fail), not a warning", (f.hard, f.near, alone("jo@gnail.com")[:2]),
       ("typo_domain", "", ("invalid", 0)))
 f, r = run("orders@bluegumbakry.com.au", "https://bluegumbakery.com.au", "Blue Gum Bakery")
+m1 = R.match(f)[0]
 f.near = ""
-check("the penalty is exactly 25 points", R.score(f, OK_DNS)[1] - r[1], 25)
+check("a near miss costs exactly 25 business-match points and the 5 spelling points", (R.match(f)[0] - m1, R.score(f, OK_DNS)[1] - r[1]), (25, 5))
 check("one_edit: missing / extra / changed / swapped letter", [R.one_edit("gmal.com", "gmail.com"), R.one_edit("gmaill.com", "gmail.com"),
       R.one_edit("abd.com", "abc.com"), R.one_edit("gmial.com", "gmail.com")], [True, True, True, True])
 check("one_edit: same or 2+ apart = no", [R.one_edit("gmail.com", "gmail.com"), R.one_edit("gmail.co.uk", "gmail.com"),
@@ -323,11 +366,11 @@ check("guard is for the website only: gmails.com is still a provider typo", R.an
 check("owned_variant: a letter really missing is not a variant", R.owned_variant("bluegumbakry.com.au", "bluegumbakery.com.au"), False)
 check("steps, typed provider typo: spelling warns", st("jo@bigpnd.com", business=False)["spelling"], "warn")
 
-print("rules v3: email events (email_check_5.sql): hard bounce = invalid 2, unsubscribed / complaint = suppressed 0")
+print("rules v3: email events (email_check_5.sql): hard bounce = invalid 0, unsubscribed / complaint = suppressed 0")
 f, base = run("info@shop.com.au", "https://shop.com.au", "Shop")
 ev = lambda *e: R.score(f, OK_DNS, events=e)
-check("no events", base[:2], ("likely_good", 85))
-check("hard bounce = invalid, score 2", (ev("hard_bounce")[:2], R.main_reason(ev("hard_bounce")[2], "invalid")), (("invalid", 2), "hard_bounce"))
+check("no events", base[:2], ("unverified", 30))
+check("hard bounce = invalid, score 0", (ev("hard_bounce")[:2], R.main_reason(ev("hard_bounce")[2], "invalid")), (("invalid", 0), "hard_bounce"))
 check("unsubscribed = suppressed, score 0", ev("unsubscribed")[:2], ("suppressed", 0))
 check("complaint = suppressed, score 0", ev("complaint")[:2], ("suppressed", 0))
 check("sent / soft bounce change nothing", ev("sent", "soft_bounce"), base)
@@ -336,12 +379,13 @@ check("typed on its own + unsubscribed = suppressed",
       R.score(R.analyse("jo@shop.com.au", "", ""), OK_DNS, business=False, published=False, events=("unsubscribed",))[0], "suppressed")
 check("steps: suppressed = every step skipped", set(R.steps(ev("unsubscribed")[2]).values()), {"skip"})
 s = R.steps(ev("hard_bounce")[2])
-check("steps: hard bounce fails the mailbox step", (s["format"], s["domain"], s["mailbox"]), ("pass", "pass", "fail"))
+check("steps: hard bounce fails the mailbox step (not our SMTP check)", (s["format"], s["domain"], s["smtp"], s["mailbox"]),
+      ("pass", "pass", "off", "fail"))
 check("best email: suppressed loses even to risky", R.best([("a@x.com", "suppressed", 0, True), ("b@x.com", "risky", 40, False)])[0], "b@x.com")
 
-print("rules v4: parked = risky, no-reply / do-not-contact list = suppressed, role kept, mailbox API answers")
+print("rules v4: parked = risky, no-reply / do-not-contact list = suppressed, role kept, mailbox answers")
 f, r = run("info@shop.com.au", "https://shop.com.au", "Shop", dns={"status": "parked"})
-check("parked domain = risky (at most 49), reason parked_domain", (r[0], r[1] <= 49, R.main_reason(r[2], r[0])), ("risky", True, "parked_domain"))
+check("parked domain = risky 15, reason parked_domain", (r[:2], R.main_reason(r[2], r[0])), (("risky", 15), "parked_domain"))
 check("steps: parked warns on the domain step", R.steps(r[2])["domain"], "warn")
 f, r = run("info@shop.com.au", "https://shop.com.au", "Shop", dns={"status": "null_mx"})
 check("null MX = invalid", (r[0], r[2][0]), ("invalid", "null_mx"))
@@ -351,51 +395,61 @@ check("do-not-contact list = suppressed, flag on", (dnc[:2], R.do_not_contact(dn
       (("suppressed", 0), True, "do_not_contact"))
 hb = R.score(f, OK_DNS, events=("hard_bounce",))
 check("hard bounce = invalid AND do not contact", (hb[0], R.do_not_contact(hb[0], hb[2])), ("invalid", True))
-check("role address is flagged, not rejected", (r[0], "role" in r[2]), ("likely_good", True))
-check("plain likely good: contact allowed", R.do_not_contact(r[0], r[2]), False)
+check("role address is flagged (no points lost), not rejected", (r[:2], "role" in r[2]), (("unverified", 30), True))
+check("plain unverified: contact allowed", R.do_not_contact(r[0], r[2]), False)
 f, r = run("sales@gmail.com", "https://shop.com.au", "Shop", smtp="rejected")
-check("mailbox API rejected = invalid", (r[0], r[2][0]), ("invalid", "mailbox_not_found"))
+check("mailbox rejected (mail server said no) = invalid", (r[0], r[2][0]), ("invalid", "mailbox_not_found"))
 f = R.analyse("shopcanberra@gmail.com", "shop.com.au", "Shop", sources=["meta"])
 base = R.score(f, OK_DNS)
-check("free mail off-site: capped at 69", (base[0], base[1]), ("deliverable_unverified", 69))
-check("mailbox accepted lifts the cap", R.score(f, OK_DNS, "accepted")[0], "likely_good")
+check("free mail off-site: business match capped at 69", (base[:2], m(f), R.main_reason(base[2], base[0])),
+      (("unverified", 30), (69, "medium"), "free_not_on_site"))
+check("mailbox accepted = verified 90; the business match stays medium", (R.score(f, OK_DNS, "accepted")[:2], m(f)[1]),
+      (("verified", 90), "medium"))
 ca = R.score(f, OK_DNS, "catch_all")
-check("catch-all keeps the cap (and -5)", (ca[1] <= 69, "accept_all" in ca[2], "free_not_on_site" in ca[2]), (True, True, True))
-check("mailbox unknown keeps the status", R.score(f, OK_DNS, "unknown")[:2], base[:2])
+check("accept-all = risky 50", (ca[:2], "accept_all" in ca[2], "free_not_on_site" in ca[2]), (("risky", 50), True, True))
+check("mailbox unknown = unknown 40", R.score(f, OK_DNS, "unknown")[:2], ("unknown", 40))
 for st_, why in (("invalid", ["null_mx"]), ("risky", ["parked_domain"]), ("unknown", ["dns_failed"]), ("suppressed", ["no_reply"])):
     check(f"main reason for {st_}", R.main_reason(why, st_) != "", True)
 
-print("rules v5: big disposable list, own website never disposable, API disposable")
+print("rules v5: big disposable list, own website never disposable")
 for e in ("kowara1172@obcma.com", "kow1172@obcma.com", "x@mail.obcma.com"):
     r = R.score(R.analyse(e, "", ""), OK_DNS, business=False, published=False)
     check(f"typed {e}: disposable = invalid", (r[0], r[2][0]), ("invalid", "disposable"))
 check("list loaded (12k+ domains)", len(R.DISPOSABLE) > 10000, True)
 f = R.analyse("info@obcma.com", "obcma.com", "Obcma Pty Ltd")
 check("the business's own website domain is never disposable", f.hard, "")
-f = R.analyse("info@smithplumbing.com.au", "smithplumbing.com.au", "Smith Plumbing")
-check("API says disposable = invalid", R.score(f, OK_DNS, "disposable")[:3], ("invalid", 2, ["disposable"]))
 check("gmail is not disposable", R.is_disposable("gmail.com"), False)
 
 print("rules v3: website_old = found on the website (+5), like website")
-pts = {s: run("hello@shop.com.au", "https://shop.com.au", "Shop", sources=s)[1][1] for s in ((), ("website_old",), ("website",))}
-check("no source / website_old / website", list(pts.values()), [85, 90, 90])
+pts = {s: R.match(run("hello@shop.com.au", "https://shop.com.au", "Shop", sources=s)[0])[0] for s in ((), ("website_old",), ("website",))}
+check("business match: no source / website_old / website", list(pts.values()), [85, 90, 90])
 f, r = run("info@partnerorg.org.au", "https://shop.com.au", "Shop", sources=["website_old"])
 f2, r2 = run("info@partnerorg.org.au", "https://shop.com.au", "Shop")
 check("website_old but another organisation's domain: no +5 (old crawl kept every address on the page)",
-      (r[1] - r2[1], "found_on_website" in r[2]), (0, False))
+      (R.match(f)[0] - R.match(f2)[0], "found_on_website" in r[2]), (0, False))
 
 print("typo BEFORE the @ (junaid@ vs junid@): looks the same without a mailbox check")
 for e in ("junaid@x.com", "junid@x.com"):
-    check(f"typed, company 'Junaid Traders': {e}", R.score(R.analyse(e, "", "Junaid Traders"), OK_DNS, "", True, False)[:2],
-          ("deliverable_unverified", 55))
-for e, want in (("junaid@xtrade.com.au", 99), ("junid@xtrade.com.au", 90)):
+    f = R.analyse(e, "", "Junaid Traders")
+    check(f"typed, company 'Junaid Traders': {e}", (R.score(f, OK_DNS, "", True, False)[:2], m(f)), (("unverified", 30), (55, "medium")))
+for e, want in (("junaid@xtrade.com.au", 100), ("junid@xtrade.com.au", 90)):
     f = R.analyse(e, "xtrade.com.au", "X Trade", people=[("junaid", "khan")], sources=["website"])
-    check(f"collected, person Junaid on the site: {e}", R.score(f, OK_DNS)[1], want)
+    check(f"collected, person Junaid on the site: {e} (business match)", R.match(f)[0], want)
+check("only the mailbox test tells them apart", [box(sm, NORMAL, e)[:2] for e, sm in (("junaid@x.com", "accepted"), ("junid@x.com", "rejected"))],
+      [("verified", 100), ("invalid", 0)])
 
 print("best email of a business")
-check("likely good beats primary invalid", R.best([("a@x.com", "invalid", 0, True), ("b@x.com", "likely_good", 80, False)])[0], "b@x.com")
-check("deliverable beats unknown beats risky", R.best([("a@x.com", "risky", 45, True), ("b@x.com", "unknown", 50, True),
-                                                        ("c@x.com", "deliverable_unverified", 55, False)])[0], "c@x.com")
+check("unverified beats a primary invalid", R.best([("a@x.com", "invalid", 0, True), ("b@x.com", "unverified", 30, False)])[0], "b@x.com")
+check("unverified beats unknown beats risky", R.best([("a@x.com", "risky", 50, True), ("b@x.com", "unknown", 40, True),
+                                                       ("c@x.com", "unverified", 30, False)])[0], "c@x.com")
+check("verified beats unverified, even with a weaker business match", R.best([("a@x.com", "unverified", 30, True, 100),
+                                                                             ("b@x.com", "verified", 90, False, 45)])[0], "b@x.com")
+check("same status: the better business match wins", R.best([("a@x.com", "unverified", 30, True, 55),
+                                                            ("b@x.com", "unverified", 30, False, 88)])[0], "b@x.com")
+check("an old v5 status still ranks (old verify-job rows)", R.best([("a@x.com", "risky", 45, True), ("b@x.com", "likely_good", 80, False)])[0], "b@x.com")
+f = R.analyse("info@shop.com.au", "shop.com.au", "Shop")
+check("invalid / suppressed emails get no business match", [R.match_for(f, s)[:2] for s in ("unverified", "invalid", "suppressed")],
+      [(85, "high"), (0, ""), (0, "")])
 
 print("SMTP against a fake mail server on 127.0.0.1")
 KNOWN = {"real@test.example"}
@@ -436,6 +490,41 @@ FakeSMTP.catch_all = True
 res, catch, _ = S.probe_domain(["127.0.0.1"], ["nobody@test.example"], "check.local", "verify@check.local", port=port, timeout=5)
 check("accept-all server", (res["nobody@test.example"], catch), ("accepted", True))
 srv.shutdown()
+
+print("SMTP answers: rejected only when the server speaks about the mailbox")
+for code, msg, want in (
+        (250, "2.1.5 OK", "accepted"),
+        (550, "5.1.1 The email account that you tried to reach does not exist.", "rejected"),          # Gmail
+        (550, "5.2.1 The email account that you tried to reach is disabled.", "rejected"),             # Gmail
+        (550, "5.4.1 Recipient address rejected: Access denied. AS(201806281)", "rejected"),           # Microsoft 365
+        (550, "Requested action not taken: mailbox unavailable", "rejected"),                         # no code
+        (550, "5.5.0 Requested action not taken: mailbox unavailable", "rejected"),                   # Outlook.com
+        (550, "5.7.1 <x@y.com>: Recipient address rejected: Access denied", "unknown"),               # policy
+        (554, "5.7.1 Service unavailable; Client host [1.2.3.4] blocked using zen.spamhaus.org", "unknown"),
+        (550, "5.7.1 <verify@me.com>: Sender address rejected: not owned by user", "unknown"),
+        (550, "<verify@me.com>: Sender address rejected: Domain not found", "unknown"),
+        (550, "5.1.0 <verify@me.com>: Sender address rejected: User unknown", "unknown"),
+        (550, "5.1.1 Client host 1.2.3.4 is on our block list", "unknown"),
+        (552, "5.2.2 The email account that you tried to reach is over quota.", "unknown"),           # full
+        (452, "4.2.2 The email account that you tried to reach is over quota.", "unknown"),
+        (450, "4.2.0 <x@y.com>: Recipient address rejected: Greylisted, try again later", "unknown"),
+        (421, "4.7.0 Try again later, closing connection.", "unknown"),
+        (252, "2.1.5 Cannot VRFY user, but will accept message", "unknown"),
+        (550, "Administrative prohibition", "unknown")):
+    check(f"{code} {msg[:60]}", S._verdict(code, msg.encode()), want)
+
+
+class Silent(socketserver.StreamRequestHandler):      # takes the connection, never greets (like a VPN that blocks 25)
+    def handle(self):
+        time.sleep(3)
+
+
+for handler, want in ((FakeSMTP, True), (Silent, False)):
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    check(f"port 25 check with {'a greeting' if want else 'no greeting (VPN)'}",
+          S.port25_open("127.0.0.1", timeout=1.5, port=srv.server_address[1]), want)
+    srv.shutdown()
 
 print(f"\n{'ALL TESTS PASSED' if not fails else f'{fails} TEST(S) FAILED'}")
 raise SystemExit(1 if fails else 0)

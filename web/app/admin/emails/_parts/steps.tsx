@@ -1,8 +1,8 @@
 import Link from "next/link";
-import { PROVISIONAL, PROVISIONAL_HELP, mailboxTested, reasonText } from "@/lib/emailCheck";
+import { MATCH_HELP, MATCH_STYLE, MATCH_TEXT, PROVISIONAL, PROVISIONAL_HELP, mailboxTested, reasonText } from "@/lib/emailCheck";
 import {
-  BIZ_PASS, PHASES, SCORE_BANDS, STATE_BAR, STATE_ICON, STATE_ORDER, STATE_STYLE, STATE_TEXT, STEPS, phaseOf, scoreBreakdown,
-  type StepDef, type StepKey, type StepState, type StepTally,
+  BIZ_PASS, MATCH_BANDS, PHASES, SCORE_BANDS, STATE_BAR, STATE_ICON, STATE_ORDER, STATE_STYLE, STATE_TEXT, STEPS, matchBreakdown,
+  phaseOf, scoreBreakdown, type ScoreBreakdown, type StepDef, type StepKey, type StepState, type StepTally,
 } from "@/lib/emailSteps";
 import { StatusBadge, n, pct } from "./ui";
 
@@ -10,6 +10,7 @@ import { StatusBadge, n, pct } from "./ui";
 // doing now. The rules are in lib/emailSteps.ts (the same as steps() in engine/email_rules.py).
 
 type Info = { domain?: string; mx?: string; suggestion?: string };
+const MAILBOX_STEPS: StepKey[] = ["smtp", "mailbox", "catch_all"];
 
 /** one line of plain words for one step of one email */
 export function stepNote(def: StepDef, st: StepState, reasons: string[], info: Info = {}): string {
@@ -18,8 +19,12 @@ export function stepNote(def: StepDef, st: StepState, reasons: string[], info: I
     case "skip":
       return def.key === "mail_server" && reasons.includes("dns_broken") ? "cannot be checked while the DNS is broken" : "not reached: an earlier step failed";
     case "wait": return "the domain is being looked up…";
-    case "off": return def.key === "mailbox" ? "not tested: port 25 is closed on this network" : "not compared: no company given";
-    case "unknown": return reasonText(def.key === "mailbox" ? "smtp_unknown" : reasons.includes("unreachable_domain") ? "unreachable_domain" : "dns_failed");
+    case "off": return MAILBOX_STEPS.includes(def.key) ? "not tested: our own mail server check is off (it needs port 25)" : "not compared: no company given";
+    case "unknown":
+      if (def.key === "smtp") return reasonText("smtp_no_connect");
+      if (def.key === "mailbox") return reasonText(reasons.includes("smtp_no_connect") ? "smtp_no_connect" : "smtp_unknown");
+      if (def.key === "catch_all") return reasonText("catch_all_unclear");
+      return reasonText(reasons.includes("unreachable_domain") ? "unreachable_domain" : "dns_failed");
     case "fail": case "warn": {
       if (def.key === "spelling" && info.suggestion) return `typo: did you mean ${info.suggestion}?`;
       const c = pick(st === "fail" ? def.fail : def.warn);
@@ -30,11 +35,12 @@ export function stepNote(def: StepDef, st: StepState, reasons: string[], info: I
       switch (def.key) {
         case "format": return reasons.includes("fixed_format") ? "OK (cleaned: spaces, mailto: or dots removed)" : "OK";
         case "spelling": return "no typo found";
-        case "blocklist": return "not on a blocklist";
-        case "template": return "a real address, not a template";
+        case "blocklist": return "not a throw-away, template or tool address";
         case "domain": return info.domain ? `${info.domain} exists` : "the domain exists";
         case "mail_server": return info.mx ? `mail server found: ${info.mx}` : "mail server found";
+        case "smtp": return "the mail server answered our check";
         case "mailbox": return reasonText("mailbox_ok");
+        case "catch_all": return "a made-up address was refused: the yes means something";
         case "looks_real": return "looks like a real name or word";
         case "business": { const c = pick(BIZ_PASS); return c ? reasonText(c) : "fits the company"; }
         case "shared": return reasons.includes("chain") ? reasonText("chain") : reasons.includes("shared_owner") ? reasonText("shared_owner") : "not on unrelated companies";
@@ -52,12 +58,12 @@ export function StateChip({ st, size = "sm", title }: { st: StepState; size?: "x
   );
 }
 
-/** 10 tiny chips in a table row (hover = the step and why); a gap between the must-pass steps and the points */
+/** 11 tiny chips in a table row (hover = the step and why); a gap between the score steps (1–8) and the rest */
 export function StepDots({ states, reasons, info }: { states: Record<StepKey, StepState>; reasons: string[]; info?: Info }) {
   return (
     <div className="flex items-center gap-[3px]">
       {STEPS.map((s) => (
-        <span key={s.key} className={s.n === 8 ? "ml-1.5" : ""}>
+        <span key={s.key} className={s.n === 9 ? "ml-1.5" : ""}>
           <StateChip st={states[s.key]} size="xs" title={`${s.n} ${s.label}: ${STATE_TEXT[states[s.key]]}, ${stepNote(s, states[s.key], reasons, info)}`} />
         </span>
       ))}
@@ -69,25 +75,26 @@ export function StepDots({ states, reasons, info }: { states: Record<StepKey, St
 export function StepDotsHead() {
   return (
     <div className="flex items-center gap-[3px] font-mono text-[9px] font-semibold normal-case tracking-normal text-slate-400">
-      {STEPS.map((s) => <span key={s.key} title={s.label} className={`inline-block w-4 text-center ${s.n === 8 ? "ml-1.5" : ""}`}>{s.n}</span>)}
+      {STEPS.map((s) => <span key={s.key} title={s.label} className={`inline-block w-4 text-center ${s.n === 9 ? "ml-1.5" : ""}`}>{s.n}</span>)}
     </div>
   );
 }
 
 /** every step of one email, in words (the result of a single check) */
 export function CheckList({ states, reasons, info }: { states: Record<StepKey, StepState>; reasons: string[]; info: Info }) {
-  const group = (g: "gate" | "score") => STEPS.filter((s) => s.group === g);
+  const group = (g: "score" | "extra") => STEPS.filter((s) => s.group === g);
   return (
     <div className="grid gap-3 sm:grid-cols-2">
-      {(["gate", "score"] as const).map((g) => (
+      {(["score", "extra"] as const).map((g) => (
         <div key={g}>
-          <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{g === "gate" ? "Must pass" : "Points"}</div>
+          <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{g === "score" ? "Does the mailbox exist? (score)" : "Other checks (no score points)"}</div>
           <ol className="space-y-1">
             {group(g).map((s) => (
               <li key={s.key} className="flex items-start gap-2 text-sm">
                 <StateChip st={states[s.key]} />
                 <div className="min-w-0 leading-5">
                   <span className="font-medium text-slate-800">{s.n}. {s.label}</span>{" "}
+                  <span className="text-[11px] font-medium tabular-nums text-slate-400">{s.pts}</span>{" "}
                   <span className={states[s.key] === "fail" ? "text-red-700" : states[s.key] === "warn" ? "text-amber-800" : "text-slate-500"}>
                     {stepNote(s, states[s.key], reasons, info)}
                   </span>
@@ -174,14 +181,14 @@ export function StepFunnel({ tally, href, sel }: {
   tally: StepTally | null; href?: (step: StepKey, st: StepState) => string; sel?: string;
 }) {
   const total = tally ? Object.values(tally.format ?? {}).reduce((a, b) => a + (b ?? 0), 0) : 0;
-  const rows = (g: "gate" | "score") => STEPS.filter((s) => s.group === g);
+  const rows = (g: "score" | "extra") => STEPS.filter((s) => s.group === g);
   return (
     <div className="space-y-4">
-      {(["gate", "score"] as const).map((g) => (
+      {(["score", "extra"] as const).map((g) => (
         <div key={g}>
           <div className="mb-1.5 flex items-baseline justify-between gap-2">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{g === "gate" ? "Must pass (steps 1–7)" : "Points (steps 8–10)"}</h3>
-            <span className="text-[11px] text-slate-400">{g === "gate" ? "a fail here makes the email invalid; the steps after it are not reached" : "these add or take away points; they never decide alone"}</span>
+            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{g === "score" ? "Does the mailbox exist? (steps 1–8, the score)" : "Other checks (steps 9–11)"}</h3>
+            <span className="text-[11px] text-slate-400">{g === "score" ? "each test adds the points it proves; a fail in 1–5 or 7 makes the email invalid" : "looks real is a flag; 10–11 make the business match: neither changes the score"}</span>
           </div>
           <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200">
             {rows(g).map((s) => {
@@ -192,7 +199,7 @@ export function StepFunnel({ tally, href, sel }: {
                   <div className="flex min-w-0 items-start gap-2.5">
                     <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[11px] font-bold text-slate-600">{s.n}</span>
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-slate-800">{s.label}</div>
+                      <div className="text-sm font-semibold text-slate-800">{s.label} <span className="text-[11px] font-medium tabular-nums text-slate-400">{s.pts}</span></div>
                       <div className="truncate text-xs text-slate-500" title={s.what}>{s.what}</div>
                     </div>
                   </div>
@@ -216,7 +223,7 @@ export function StepFunnel({ tally, href, sel }: {
                     })}
                     {tally && MUTED_STATES.filter((st) => (t[st] ?? 0) > 0).map((st) => (
                       st === "unknown" && href
-                        ? <Link key={st} href={href(s.key, st)} className={`rounded-md px-1.5 py-0.5 text-slate-600 ring-1 ring-inset ring-slate-200 hover:bg-slate-50 ${sel === `${s.key}.${st}` ? "outline outline-2 outline-offset-1 outline-indigo-400" : ""}`}>? {n(t[st])} lookup failed</Link>
+                        ? <Link key={st} href={href(s.key, st)} className={`rounded-md px-1.5 py-0.5 text-slate-600 ring-1 ring-inset ring-slate-200 hover:bg-slate-50 ${sel === `${s.key}.${st}` ? "outline outline-2 outline-offset-1 outline-indigo-400" : ""}`}>? {n(t[st])} {STATE_TEXT.unknown}</Link>
                         : <span key={st} className="px-1 text-slate-400" title={STATE_TEXT[st]}>{STATE_ICON[st]} {n(t[st])} {STATE_TEXT[st]}</span>
                     ))}
                   </div>
@@ -243,36 +250,46 @@ export function StateLegend() {
 
 // ------------------------------------------------------------------------------------------------ the score
 const fmt = (p: number) => (p > 0 ? `+${p}` : p < 0 ? `−${-p}` : "0");
+const linesText = (b: ScoreBreakdown) =>
+  b.lines.map((l) => `${l.label}${l.pts !== null ? ` ${fmt(l.pts)}` : l.note ? ` (${l.note})` : ""}`).join("\n") + `\n= ${b.total}`;
 
-/** "Start 50 · 6. Mail server found +15 · … = 65": for a hover on a score (saved = the score in the database).
- *  status unknown: the score is provisional (the DNS answer is still missing) */
-export function scoreTitle(reasons: string[] | null | undefined, business: boolean, rel = "", saved?: number, status = ""): string {
-  const b = scoreBreakdown(reasons, business, rel, saved);
-  return b.lines.map((l) => `${l.label}${l.pts !== null ? ` ${fmt(l.pts)}` : l.note ? ` (${l.note})` : ""}`).join("\n") + `\n= ${b.total}` +
-    (status === "unknown" ? `\n${PROVISIONAL_HELP}` : "");
+/** "1. Format +5 · … = 30": for a hover on a score (saved = the score in the database). status unknown: the score
+ *  is provisional (an answer is still missing) */
+export function scoreTitle(reasons: string[] | null | undefined, saved?: number, status = ""): string {
+  return linesText(scoreBreakdown(reasons, saved)) + (status === "unknown" ? `\n${PROVISIONAL_HELP}` : "");
 }
 
 /** a score with its breakdown on hover; an unknown email's score is marked provisional */
-export function ScoreCell({ score, reasons, business, rel = "", pending = false, status = "" }: {
-  score: number; reasons: string[] | null | undefined; business: boolean; rel?: string; pending?: boolean; status?: string;
+export function ScoreCell({ score, reasons, pending = false, status = "" }: {
+  score: number; reasons: string[] | null | undefined; pending?: boolean; status?: string;
 }) {
   if (pending) return null;
   return (
     <span className="whitespace-nowrap">
-      <span className="cursor-help border-b border-dotted border-slate-300 tabular-nums" title={scoreTitle(reasons, business, rel, score, status)}>{score}</span>
+      <span className="cursor-help border-b border-dotted border-slate-300 tabular-nums" title={scoreTitle(reasons, score, status)}>{score}</span>
       {status === "unknown" && <span className="ml-1 text-[10px] font-medium uppercase tracking-wide text-slate-400" title={PROVISIONAL_HELP}>{PROVISIONAL}</span>}
     </span>
   );
 }
 
-/** how the score of one email was made, line by line */
-export function ScoreTable({ reasons, business, status, rel = "", score }: {
-  reasons: string[]; business: boolean; status: string; rel?: string; score?: number;
+/** the business match of a company's email (high / medium / low + its number), its lines on hover; "—" when it was
+ *  not compared (an email on its own, or an invalid / do-not-contact one) */
+export function MatchCell({ match, score, reasons, rel = "" }: {
+  match: string | null | undefined; score: number | null | undefined; reasons?: string[] | null; rel?: string;
 }) {
-  const b = scoreBreakdown(reasons, business, rel, score);
+  if (!match) return <span className="text-xs text-slate-300" title="not compared with a company">—</span>;
+  const title = `${MATCH_TEXT[match] ?? match}: ${MATCH_HELP[match] ?? ""}` + (reasons ? `\n\n${linesText(matchBreakdown(reasons, rel, score))}` : "");
+  return (
+    <span className={`inline-flex cursor-help items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${MATCH_STYLE[match] ?? MATCH_STYLE.medium}`} title={title}>
+      {MATCH_TEXT[match] ?? match}{score !== null && score !== undefined ? <span className="tabular-nums opacity-70">{score}</span> : null}
+    </span>
+  );
+}
+
+function LinesTable({ b, caption, total }: { b: ScoreBreakdown; caption: string; total: React.ReactNode }) {
   return (
     <table className="w-full text-sm">
-      <caption className="mb-1 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">How the score was made</caption>
+      <caption className="mb-1 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">{caption}</caption>
       <tbody>
         {b.lines.map((l, i) => (
           <tr key={i} className="border-b border-slate-100 last:border-0">
@@ -282,12 +299,35 @@ export function ScoreTable({ reasons, business, status, rel = "", score }: {
             </td>
           </tr>
         ))}
-        <tr className="border-t-2 border-slate-200">
-          <td className="pt-1.5 pr-3 font-semibold text-slate-900">Score <span className="font-normal text-slate-500">({SCORE_BANDS})</span></td>
-          <td className="whitespace-nowrap pt-1.5 text-right"><span className="mr-2 text-base font-bold tabular-nums text-slate-900">{b.total}</span><StatusBadge s={status} tested={mailboxTested(reasons)} /></td>
-        </tr>
-        {status === "unknown" && <tr><td colSpan={2} className="pt-1 text-xs text-slate-500">{PROVISIONAL_HELP}</td></tr>}
+        {total}
       </tbody>
     </table>
+  );
+}
+
+/** how the score of one email was made, line by line */
+export function ScoreTable({ reasons, status, score }: { reasons: string[]; status: string; score?: number }) {
+  const b = scoreBreakdown(reasons, score);
+  return (
+    <LinesTable b={b} caption="How the score was made (does the mailbox exist?)" total={<>
+      <tr className="border-t-2 border-slate-200">
+        <td className="pt-1.5 pr-3 font-semibold text-slate-900">Score <span className="font-normal text-slate-500">({SCORE_BANDS})</span></td>
+        <td className="whitespace-nowrap pt-1.5 text-right"><span className="mr-2 text-base font-bold tabular-nums text-slate-900">{b.total}</span><StatusBadge s={status} tested={mailboxTested(reasons)} /></td>
+      </tr>
+      {status === "unknown" && <tr><td colSpan={2} className="pt-1 text-xs text-slate-500">{PROVISIONAL_HELP}</td></tr>}
+    </>} />
+  );
+}
+
+/** how the business match of a company's email was made, line by line */
+export function MatchTable({ reasons, match, score, rel = "" }: { reasons: string[]; match: string; score?: number; rel?: string }) {
+  const b = matchBreakdown(reasons, rel, score);
+  return (
+    <LinesTable b={b} caption="Business match (does it fit the company? not part of the score)" total={
+      <tr className="border-t-2 border-slate-200">
+        <td className="pt-1.5 pr-3 font-semibold text-slate-900">Match <span className="font-normal text-slate-500">({MATCH_BANDS})</span></td>
+        <td className="whitespace-nowrap pt-1.5 text-right"><MatchCell match={match} score={b.total} /></td>
+      </tr>
+    } />
   );
 }

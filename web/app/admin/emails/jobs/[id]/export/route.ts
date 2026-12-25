@@ -14,12 +14,15 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   const { rows, error } = await readAll<VerifyItem>((from, to) =>
     c.supabase.from("email_verify_items").select(ITEM_SELECT).eq("job_id", id).order("pos").range(from, to));
   if (error) return new Response("export failed: " + error, { status: 500 });
-  // mailbox_tested: true only when a mail server confirmed the mailbox (reason mailbox_ok); a likely good email without it
-  // is "mailbox untested"
-  const header = ["email_as_given", "email", "status", "score", "mailbox_tested", "main_reason", "all_reasons", "type", "free_email", "domain",
-    "mail_server", "typo_suggestion", "company", "website", "in_your_database", "checked_at"];
+  // mailbox_tested: true only when a mail server confirmed the mailbox (reason mailbox_ok). mailbox_check: what our
+  // own mail server check answered (accepted / rejected / catch_all / unknown / no_connect; not tested = it did not run).
+  // business_match / match_score: only for a row with a company or website (rules v6, apart from the score).
+  const header = ["email_as_given", "email", "status", "score", "mailbox_tested", "mailbox_check", "business_match", "match_score",
+    "main_reason", "all_reasons", "type", "free_email", "domain", "mail_server", "typo_suggestion", "company", "website",
+    "in_your_database", "checked_at"];
   const out = rows.map((r) => [r.email_raw, r.email, r.status, r.status === "pending" ? "" : r.score,
-    r.status === "pending" ? "" : String(mailboxTested(r.reasons)), reasonText(mainReason(r.reasons, r.status)),
+    r.status === "pending" ? "" : String(mailboxTested(r.reasons)), r.status === "pending" ? "" : r.smtp_result || "not tested",
+    r.business_match ?? "", r.business_match ? r.match_score : "", reasonText(mainReason(r.reasons, r.status, !!(r.company || r.website))),
     r.reasons.map(reasonText), r.kind, r.is_free ? "yes" : "no", r.domain, r.mx_provider || r.dns_status, r.suggestion, r.company, r.website,
     r.in_db ? r.in_db_note : "", r.checked_at ?? ""]);
   const name = String(job.label || `list_${id}`).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40) || `list_${id}`;

@@ -1,6 +1,6 @@
 // Companies page filters. They live in the URL (?kw=2&state=ACT&email=1...), so every view can be bookmarked and the
 // server does the filtering and paging. Values from the browser are cleaned here and never trusted.
-import { EMAIL_FILTERS } from "@/lib/emailCheck";
+import { EMAIL_FILTERS, MATCH_FILTERS } from "@/lib/emailCheck";
 
 export const PAGE_SIZES = [10, 25, 50, 100] as const;   // rows per page (default 10)
 export const SOURCES = ["google", "overture", "both"] as const;
@@ -19,7 +19,8 @@ export type CompanyFilters = {
   email: boolean; phone: boolean; website: boolean; people: boolean; social: boolean;
   rating: number;     // minimum rating, 0 = any
   enrich: string;
-  es: string;         // email check: valid / ok / risky / invalid / unchecked (see lib/emailCheck.ts)
+  es: string;         // email check status: verified / ok / unverified / risky / ... (EMAIL_FILTERS in lib/emailCheck.ts)
+  bm: string;         // business match of the best email: high / medium / low (MATCH_FILTERS)
   bl: boolean;        // business-like only (default on)
   sort: keyof typeof SORTS;
   page: number;
@@ -52,6 +53,7 @@ export function parseCompanyFilters(sp: SP): CompanyFilters {
     rating: [3, 3.5, 4, 4.5].includes(rating) ? rating : 0,
     enrich: (ENRICH as readonly string[]).includes(enrich) ? enrich : "",
     es: Object.hasOwn(EMAIL_FILTERS, one(sp.es)) ? one(sp.es) : "",
+    bm: Object.hasOwn(MATCH_FILTERS, one(sp.bm)) ? one(sp.bm) : "",
     bl: submitted ? one(sp.bl) === "1" : one(sp.bl) !== "0",
     sort: sort in SORTS ? sort : "name",
     page: Math.max(1, Math.min(100000, Number.parseInt(one(sp.page) || "1", 10) || 1)),
@@ -64,7 +66,7 @@ export function parseCompanyFilters(sp: SP): CompanyFilters {
 export function companiesHref(f: CompanyFilters, change: Partial<CompanyFilters> = {}): string {
   const g = { ...f, ...change };
   const p = new URLSearchParams({ f: "1" });
-  for (const k of ["q", "kw", "grp", "cat", "country", "state", "suburb", "source", "enrich", "es"] as const) if (g[k]) p.set(k, g[k]);
+  for (const k of ["q", "kw", "grp", "cat", "country", "state", "suburb", "source", "enrich", "es", "bm"] as const) if (g[k]) p.set(k, g[k]);
   for (const k of ["email", "phone", "website", "people", "social"] as const) if (g[k]) p.set(k, "1");
   if (g.rating) p.set("rating", String(g.rating));
   p.set("bl", g.bl ? "1" : "0");
