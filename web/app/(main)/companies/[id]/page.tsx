@@ -201,7 +201,7 @@ export default async function CompanyProfile({ params }: { params: Promise<{ id:
 
           <Card title="Google listing">
             <dl>
-              <Field label="Google category">{txt(r.google_category)}</Field>
+              <Field label="Google business tag">{txt(r.google_category)}</Field>
               <Field label="Rating">{r.rating != null ? <Stars rating={r.rating as number} count={r.review_count as number | null} /> : ""}</Field>
               <Field label="Price level">{txt(r.price_level)}</Field>
               <Field label="Hours">{txt(r.hours)}</Field>

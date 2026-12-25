@@ -28,7 +28,7 @@ export const COLUMNS: Col[] = [
         <div className="truncate font-medium text-slate-700">{r.category_items.name}</div>
         <div className="truncate text-[11px] text-slate-400">{r.category_items.category_groups?.name}</div>
       </div>) : dash },
-  { key: "google_category", label: "Google category", width: 180, def: true, group: "Business", // what Google says
+  { key: "google_category", label: "Google business tag", width: 180, def: true, group: "Business", // what Google says
     cell: (r) => trunc(r.google_category, "text-slate-600") },
   { key: "location", label: "Location", width: 150, def: true, group: "Location", cell: (r) => <>
       {trunc(r.suburb, "text-slate-700")}

@@ -60,6 +60,51 @@ export async function saveProfile(keywordId: number, cats: string[], words: stri
   }
 }
 
+/** subcategories of one Business Category (for the "add keyword" form) */
+export async function listItems(group: string): Promise<{ items?: { id: string; name: string }[]; error?: string }> {
+  try {
+    const g = String(group ?? "").trim().toUpperCase();
+    if (!/^C\d{2,3}$/.test(g)) return { items: [] };
+    const supabase = await adminClient();
+    const { data, error } = await supabase.from("category_items").select("id, name").eq("group_id", g).order("name").limit(1000);
+    if (error) return { error: error.message };
+    return { items: (data ?? []) as { id: string; name: string }[] };
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+}
+
+export type AddKeywordInput = { keyword: string; group?: string; newGroup?: string; item?: string; newItem?: string };
+export type AddKeywordResult = { keyword_id: number; item: string; group: string; existed: boolean };
+
+/** a search keyword UNDER a subcategory of your list (3rd level): an existing subcategory, or a new subcategory in an
+ *  existing / new Business Category. One database call (add_list_keyword, engine/sql/category_keyword_1.sql). */
+export async function addListKeyword(input: AddKeywordInput): Promise<{ result?: AddKeywordResult; error?: string }> {
+  try {
+    const clean = (s: unknown, max: number) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+    const keyword = clean(input.keyword, 80);
+    const item = clean(input.item, 10).toUpperCase();
+    const group = clean(input.group, 5).toUpperCase();
+    const newGroup = clean(input.newGroup, 80);
+    const newItem = clean(input.newItem, 80);
+    if (!keyword) return { error: "type the keyword" };
+    if (item && !/^[GO]\d{4}$/.test(item)) return { error: "bad subcategory id" };
+    if (!item && !newItem) return { error: "pick a subcategory or type a new one" };
+    if (!item && !newGroup && !/^C\d{2,3}$/.test(group)) return { error: "pick a Business Category or type a new one" };
+    const supabase = await adminClient();
+    const { data, error } = await supabase.rpc("add_list_keyword", {
+      p_text: keyword, p_item: item || null, p_group: !item && !newGroup ? group : null,
+      p_new_group: !item && newGroup ? newGroup : null, p_new_item: !item ? newItem : null,
+    });
+    if (error) return { error: error.message };
+    revalidatePath("/admin/keywords");
+    revalidatePath("/admin/category-list");
+    return { result: data as AddKeywordResult };
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+}
+
 /** Form action: add an own keyword (or open the existing one with the same text). */
 export async function addKeyword(formData: FormData) {
   const text = String(formData.get("text") ?? "").trim();

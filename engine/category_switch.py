@@ -8,14 +8,19 @@ Switch businesses to YOUR new category list (category_items: G0001 / O0001).
                                         rows whose subcategory is new or changed, backs up just those rows,
                                         no big report, no vacuum (small updates)
 
+The category of a business is decided by the SEARCH KEYWORD (Collect page): a keyword is the 3rd level of your list
+(Business Category > Subcategory > Keyword). Google's own category text is only a tag (businesses.google_category).
+A business that was already in the database (an Overture row Google merged into, source "both") keeps its own.
 For every business that is not merged away, the first rule that works gives its new subcategory:
-  0 your choice     the Google category text was set by an admin on the Categories page (category_google_map)
-  1 google text     businesses.google_category = a keyword / name of one of your subcategories (Google wins for "both")
-  2 overture        businesses.overture_category (official Overture id) -> category_overture -> subcategory
-  3 old name        the old category's name (final_categories.name) = a keyword / name of one of your subcategories
+  0 your choice      the Google category text was set by an admin on the Categories page (category_google_map)
+  1 search keyword   NEW Google businesses (source google): the subcategory of the FIRST keyword that found it
+                     (business_keywords.found_at; a later search with another keyword does not move it)
+  2 overture         businesses.overture_category (official Overture id) -> category_overture -> subcategory
+  3 old name         the old category's name (final_categories.name) = a keyword / name of one of your subcategories
   4 old via overture the old category's Overture ids (category_map) -> category_overture -> subcategory
-  4b keyword default the subcategory of the keyword that found it on Google (keywords.category_item_id)
-  5 (none)          not matched: listed in the report
+  5 search keyword   a "both" row with no Overture category: the first keyword that found it
+  6 google tag       only when nothing above works: Google's category text = a keyword / name of a subcategory
+  7 (none)           not matched: listed in the report
 Names are compared the same way as in the merge (case, plural, & / and, UK/US spelling ignored).
 Report: data/reports/category_switch_dryrun_<time>.csv (one row per business) + summary on screen.
 """
@@ -55,11 +60,12 @@ def main():
 
     tables = {r[0] for r in q("select table_name from information_schema.tables where table_schema = 'public'")}
     chosen = dict(q("select google_category, item_id from public.category_google_map")) if "category_google_map" in tables else {}
-    kw_item = {}                                   # business id -> subcategory of the keyword that found it
+    kw_item = {}                                   # business id -> subcategory of the FIRST keyword that found it
     if q("select 1 from information_schema.columns where table_schema = 'public' and table_name = 'keywords' and column_name = 'category_item_id'"):
-        for bid, it in q("""select bk.business_id, min(k.category_item_id) from public.business_keywords bk
-                            join public.keywords k on k.id = bk.keyword_id
-                            where bk.match_via = 'google_search' and k.category_item_id is not null group by 1"""):
+        for bid, it in q("""select distinct on (bk.business_id) bk.business_id, k.category_item_id
+                            from public.business_keywords bk join public.keywords k on k.id = bk.keyword_id
+                            where bk.match_via = 'google_search' and k.category_item_id is not null
+                            order by bk.business_id, bk.found_at nulls last, bk.id"""):
             kw_item[bid] = it
 
     def by_text(t):
@@ -78,9 +84,8 @@ def main():
         item, rule, note = None, "", ""
         if gcat and gcat.strip().lower() in chosen:
             item, rule = chosen[gcat.strip().lower()], "0 your choice"
-        if gcat and not item:
-            item, note = by_text(gcat)
-            rule = "1 google text" if item else ""
+        if not item and source == "google" and bid in kw_item:
+            item, rule = kw_item[bid], "1 search keyword"
         if not item and ocat and ocat in by_ov:
             item, rule = by_ov[ocat], "2 overture"
         if not item and fid:
@@ -93,9 +98,12 @@ def main():
                     if len(cand) > 1:
                         note = f"old category covers {len(cand)} of your subcategories, took the most common"
         if not item and bid in kw_item:
-            item, rule = kw_item[bid], "4b keyword default"
+            item, rule = kw_item[bid], "5 search keyword"
+        if not item and gcat:
+            item, note = by_text(gcat)
+            rule = "6 google tag" if item else ""
         if not item:
-            rule = "5 not matched"
+            rule = "7 not matched"
             if gcat:
                 miss_g[gcat] += 1
             if fid:
@@ -164,7 +172,7 @@ def auto(db, out, current, rule_n, ts):
     """write only new / changed subcategories (backup of exactly those rows first)."""
     todo = [(o["business_id"], o["new_subcategory_id"]) for o in out
             if o["new_subcategory_id"] and current.get(o["business_id"]) != o["new_subcategory_id"]]
-    left = rule_n.get("5 not matched", 0)
+    left = rule_n.get("7 not matched", 0)
     if not todo:
         print(f"category switch: nothing new ({len(out):,} businesses checked, {left:,} have no category)")
         return

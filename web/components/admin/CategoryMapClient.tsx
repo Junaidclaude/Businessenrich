@@ -70,8 +70,13 @@ export default function CategoryMapClient({ initial }: { initial: NData }) {
         <div className="text-sm font-semibold text-slate-900">Automatic: nobody has to choose</div>
         <p className="mt-1">
           Each business gets one subcategory of <Link href="/admin/category-list" className="text-indigo-700 hover:underline">your category list</Link>.
-          The first rule that works: <b>your choice</b> on this page → Google&apos;s category name = a keyword of a
-          subcategory → the Overture category id → the old category → the subcategory of the search word that found it.
+          The first rule that works: <b>your choice</b> on this page → the subcategory of the <b>keyword you searched</b> on
+          the Collect page (the first keyword that found the business) → the Overture category id → the old category →
+          Google&apos;s category name (only if nothing else works).
+        </p>
+        <p className="mt-1">
+          The category Google Maps shows is kept as the <b>Google business tag</b>. A business that is already in the
+          database keeps its subcategory when another keyword finds it again.
         </p>
         <p className="mt-1 text-xs text-slate-500">
           The worker runs this after every Google / Overture job (only new or changed rows). A choice made here is used at

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { readPublicEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
-import { addKeyword } from "./actions";
+import AddListKeyword from "@/components/admin/AddListKeyword";
 
 export const dynamic = "force-dynamic";
 
@@ -124,12 +124,7 @@ export default async function AdminKeywords({ searchParams }: {
           </label>
           <button className="rounded bg-slate-900 px-3 py-1.5 text-sm text-white">Apply</button>
         </form>
-        <form action={addKeyword} className="ml-auto flex items-end gap-2">
-          <label className="text-xs text-slate-500">Add own keyword
-            <input name="text" required maxLength={80} placeholder="e.g. ndis provider" className={`${box} mt-1 block w-56`} />
-          </label>
-          <button className="rounded border border-slate-300 px-3 py-1.5 text-sm">Add</button>
-        </form>
+        <div className="ml-auto"><AddListKeyword groups={groups} /></div>
       </div>
 
       {show === "old" && (
