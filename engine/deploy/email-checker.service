@@ -1,0 +1,19 @@
+# systemd service: the BusinessEnrich EMAIL CHECKER on a Linux server, 24x7 and again after every reboot.
+# setup_server.sh fills in __USER__ and __REPO__ and installs it as /etc/systemd/system/email-checker.service.
+#   logs:     journalctl -u email-checker -f
+#   stop:     sudo systemctl stop email-checker        start: sudo systemctl start email-checker
+[Unit]
+Description=BusinessEnrich email checker (engine/email_validate.py --serve)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=__USER__
+WorkingDirectory=__REPO__/engine
+ExecStart=__REPO__/.venv/bin/python -u email_validate.py --serve
+Environment=PYTHONIOENCODING=utf-8
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
