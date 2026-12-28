@@ -1366,6 +1366,16 @@ class Beat:
         except Exception:  # noqa: BLE001
             pass
 
+    def pause(self):
+        """--for (cron): the run ends, the next one starts within a minute: last beat as 'idle', not 'stopped', so the
+        website keeps showing the checker online"""
+        self.alive = False
+        try:
+            self.set("idle", "waiting for email checks")
+            self.write()
+        except Exception:  # noqa: BLE001
+            pass
+
 
 def full_check(db, run, mode, level, env):
     """a full check (requested on the website, or the 5-minute look for new emails) inside the email checker"""
@@ -1399,16 +1409,29 @@ def ip_test_into(beat, env):
     beat.ip = (st, words, host)
 
 
-def serve(env):
+def serve(env, for_seconds=0):
     """the EMAIL CHECKER: website jobs within seconds, full checks requested on the website, and every 5 minutes the
-    emails nobody checked yet (new Google / Overture rows). Ctrl+C stops it."""
+    emails nobody checked yet (new Google / Overture rows). Ctrl+C stops it.
+    for_seconds (--for, a server's cron runs it every minute): stop after that many seconds, between two jobs. The times
+    of the last IP self test and the last look for new emails are kept in engine/state/serve_times.json, so a run every
+    minute does not repeat them every minute; the last heartbeat stays 'idle' (the next run follows within a minute)."""
     daily = daily_refresh_on(env)
     C.say(f"{dt.datetime.now():%H:%M:%S} email checker started: looks for work every {SERVE_POLL:g} s, for new emails every "
-          f"{AUTO_EVERY // 60} min; daily refresh {'ON' if daily else 'OFF'} (EMAIL_DAILY_REFRESH in engine/.env). Ctrl+C to stop.")
+          f"{AUTO_EVERY // 60} min; daily refresh {'ON' if daily else 'OFF'} (EMAIL_DAILY_REFRESH in engine/.env)." +
+          (f" Stops after {for_seconds} s (--for)." if for_seconds else " Ctrl+C to stop."))
     db, beat, last_auto, waited, ready = None, None, 0.0, False, False
     last_ip = -IP_TEST_HOURS * 3600.0
+    started = time.monotonic()
+    if for_seconds:                        # monotonic times from the wall-clock times the last runs saved
+        saved = C.load_state("serve_times.json", {}) or {}
+        ago = lambda k: time.time() - float(saved.get(k, 0) or 0)       # noqa: E731
+        last_ip, last_auto = started - ago("ip"), started - ago("auto")
+    keep = lambda: C.save_state("serve_times.json", {                   # noqa: E731
+        "ip": time.time() - (time.monotonic() - last_ip), "auto": time.time() - (time.monotonic() - last_auto)})
     try:
         while not INTERRUPTED.is_set():
+            if for_seconds and time.monotonic() - started >= for_seconds:
+                break
             try:
                 if db is None:
                     db, ready = run_sql.connect(), False
@@ -1440,7 +1463,11 @@ def serve(env):
                 if smtp_on(env) and env.get("EMAIL_CHECK_HELO") and env.get("EMAIL_CHECK_FROM") and \
                         time.monotonic() - last_ip >= IP_TEST_HOURS * 3600:
                     last_ip = time.monotonic()
-                    threading.Thread(target=ip_test_into, args=(beat, env), daemon=True).start()
+                    if for_seconds:                 # a short run: test now, so the answer is written before it ends
+                        keep()
+                        ip_test_into(beat, env)
+                    else:
+                        threading.Thread(target=ip_test_into, args=(beat, env), daemon=True).start()
                 run = JobRun(db)
                 job = run.claim_next()
                 if job:
@@ -1458,6 +1485,8 @@ def serve(env):
                     continue
                 if time.monotonic() - last_auto >= AUTO_EVERY:
                     last_auto = time.monotonic()
+                    if for_seconds:
+                        keep()
                     never = db.execute("select never_checked from public.email_check_progress").fetchone()[0]
                     # once a day, even without new emails: domains older than 30 days (at most AUTO_REFRESH_MAX) and the
                     # ones that gave no DNS answer (their 12 hours are over). Same "new" check as above, so one run does both
@@ -1488,8 +1517,8 @@ def serve(env):
                     INTERRUPTED.set()
     finally:
         if beat:
-            beat.stop()
-        C.say(f"{dt.datetime.now():%H:%M:%S} email checker stopped")
+            beat.pause() if for_seconds and not INTERRUPTED.is_set() else beat.stop()
+        C.say(f"{dt.datetime.now():%H:%M:%S} email checker " + ("run ended (--for)" if for_seconds else "stopped"))
     return 0
 
 
@@ -1557,6 +1586,8 @@ def main():
     ap.add_argument("--level", choices=("offline", "dns", "smtp"))
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--serve", action="store_true", help="the email checker: run website jobs until Ctrl+C")
+    ap.add_argument("--for", dest="for_seconds", type=int, default=0, metavar="SECONDS",
+                    help="with --serve: stop after that many seconds (a server's cron starts it every minute)")
     ap.add_argument("--job", type=int, help="run verify job N from the website once")
     a = ap.parse_args()
     C.utf8_console()
@@ -1566,7 +1597,7 @@ def main():
     if a.check:
         return setup_check(env)
     if a.serve:
-        return serve(env)
+        return serve(env, a.for_seconds)
     db = run_sql.connect()
     if a.job is not None:
         run = JobRun(db)
