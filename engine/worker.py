@@ -42,6 +42,7 @@ VERSION = "engine-worker/0.1"
 HEARTBEAT_SECONDS = 20         # the website calls the engine online while the last beat is under 60 s old
 REVIEWS_EVERY = 60             # accepted review items are looked for at most once a minute
 SETTINGS_EVERY = 300           # engine_settings (poll_seconds) is read again every 5 minutes
+MAILBOX_EVERY = 900            # the outreach mailbox (bounces / replies for Find email) is read every 15 minutes
 
 
 def _raise(msg):              # loader errors must end the job, not the whole worker
@@ -68,6 +69,7 @@ class Worker:
         self._email_warned = False             # "email check tables missing" is logged once
         self.email_proc, self._email_started = None, 0.0
         self._reviews_at, self._poll, self._poll_at = 0.0, 10, 0.0   # fewer requests while idle
+        self._mailbox_at = 0.0
         os.makedirs(C.STATE_DIR, exist_ok=True)
         self.logf = open(os.path.join(C.STATE_DIR, "worker.log"), "a", encoding="utf-8")
         self.beat()
@@ -300,6 +302,21 @@ class Worker:
             self.email_proc = None
             self.log(f"email checker could not start (the worker runs email checks itself): {C.redact(str(e))[:200]}")
 
+    def mailbox(self):
+        """email_mailbox.py: bounces and replies in the outreach mailbox mark Find email guesses. Logged only when it
+        did something or failed (it says "off" every time while EMAIL_MAILBOX_USER is not set)."""
+        try:
+            p = subprocess.run([sys.executable, "-u", os.path.join(C.ENGINE, "email_mailbox.py")],
+                               cwd=C.ENGINE, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=600, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+            last = (p.stdout.strip().splitlines() or [""])[-1]
+            if p.returncode != 0:
+                self.log(f"mailbox FAILED (nothing else affected): {C.redact((p.stdout + p.stderr)[-400:])}")
+            elif "marked 0 bounced, 0 worked" not in last and "off" not in last and "no recent find" not in last:
+                self.log(f"{last}")
+        except Exception as e:  # noqa: BLE001  (a mailbox problem must not stop jobs)
+            self.log(f"mailbox FAILED (nothing else affected): {C.redact(str(e))[:300]}")
+
     def email_checker_alive(self):
         return self.email_proc is not None and self.email_proc.poll() is None
 
@@ -426,6 +443,9 @@ class Worker:
                 self.start_email_checker()          # (again, if it stopped)
             if not self.email_checker_alive():
                 self.email_requests()               # fallback: run a website check here
+            if time.monotonic() - self._mailbox_at >= MAILBOX_EVERY:
+                self._mailbox_at = time.monotonic()
+                self.mailbox()
             if once:
                 self.log("queue empty - stopping (--once)")
                 return

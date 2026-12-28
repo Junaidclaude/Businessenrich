@@ -1,0 +1,97 @@
+// Find email: what is known before the mail server is asked (server side only). Every read here is optional: before
+// engine/sql/email_check_11.sql is run the finder / feedback tables are missing, and the search simply uses less.
+import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  candidates, domainGuess, domainWeights, orderPatterns, patternOf, shapeOf, siteEmails, type Candidate, type Known,
+} from "./emailFinder";
+
+type Search = { job_id: number; domain: string; first_name: string; last_name: string };
+type Mark = { email: string; pattern: string; outcome: "worked" | "bounced" | "cleared" };
+
+const SEARCH_COLS = "job_id, domain, first_name, last_name";
+
+/** the latest mark of each address (rows oldest first); "cleared" (Undo) = no mark */
+export function latestMarks(rows: Mark[]): Mark[] {
+  const by = new Map<string, Mark>();
+  for (const r of rows) {
+    if (r.outcome === "cleared") by.delete(r.email);
+    else by.set(r.email, r);
+  }
+  return [...by.values()];
+}
+
+/** the addresses of these searches that the mail server confirmed, with their pattern */
+async function confirmed(sb: SupabaseClient, searches: Search[]): Promise<{ e: string; p: string }[]> {
+  if (!searches.length) return [];
+  const { data } = await sb.from("email_verify_items").select("job_id, email")
+    .in("job_id", searches.map((s) => s.job_id)).eq("status", "verified");
+  const by = new Map(searches.map((s) => [s.job_id, s]));
+  return ((data ?? []) as unknown as { job_id: number; email: string }[]).flatMap((r) => {
+    const s = by.get(r.job_id);
+    const p = s ? patternOf(r.email.split("@")[0], s.first_name, s.last_name) : "";
+    return p ? [{ e: r.email, p }] : [];
+  });
+}
+
+let memo: { at: number; w: Record<string, number> } | null = null;
+
+/** how often each pattern is used: every company email we hold (read without knowing the person), plus every find
+ *  the mail server confirmed and every address marked "worked" (exact, worth 3). Kept for an hour. */
+export async function globalWeights(sb: SupabaseClient): Promise<Record<string, number>> {
+  if (memo && Date.now() - memo.at < 3_600_000) return memo.w;
+  const w: Record<string, number> = {};
+  const add = (p: string, v: number) => { if (p) w[p] = (w[p] ?? 0) + v; };
+  for (let from = 0; from < 30_000; from += 1000) {
+    const { data, error } = await sb.from("email_checks").select("email").eq("is_current", true).eq("is_free", false)
+      .in("kind", ["personal", "generic"]).order("id").range(from, from + 999);
+    if (error || !data) break;
+    for (const r of data as unknown as { email: string }[]) {
+      const s = shapeOf(String(r.email ?? "").split("@")[0]);
+      if (s) add(s.p, s.w);
+    }
+    if (data.length < 1000) break;
+  }
+  const [searches, marks] = await Promise.all([
+    sb.from("email_finder_searches").select(SEARCH_COLS).order("job_id", { ascending: false }).limit(300),
+    sb.from("email_finder_feedback").select("email, pattern, outcome").order("id").limit(5000),
+  ]);
+  for (const f of await confirmed(sb, (searches.data ?? []) as unknown as Search[])) add(f.p, 3);
+  for (const m of latestMarks((marks.data ?? []) as unknown as Mark[])) if (m.outcome === "worked") add(m.pattern, 3);
+  memo = { at: Date.now(), w };
+  return w;
+}
+
+/** the addresses known at the domain and what they show (feedback > confirmed finds > website > our data) */
+export async function domainKnown(sb: SupabaseClient, domain: string): Promise<{ known: Known[]; pages: number }> {
+  const [db, searches, marks, site] = await Promise.all([
+    sb.from("email_checks").select("email").eq("domain", domain).eq("is_current", true).limit(300),
+    sb.from("email_finder_searches").select(SEARCH_COLS).eq("domain", domain).limit(300),
+    sb.from("email_finder_feedback").select("email, pattern, outcome").eq("domain", domain).order("id").limit(1000),
+    siteEmails(domain),
+  ]);
+  const known: Known[] = [];
+  const seen = new Set<string>();
+  const push = (k: Known) => { if (!seen.has(k.e)) { seen.add(k.e); if (k.p) known.push(k); } };
+  for (const m of latestMarks((marks.data ?? []) as unknown as Mark[])) {
+    push({ e: m.email, src: "feedback", p: m.pattern, bad: m.outcome === "bounced" });
+  }
+  for (const f of await confirmed(sb, (searches.data ?? []) as unknown as Search[])) push({ e: f.e, src: "find", p: f.p });
+  for (const e of site.emails) push({ e, src: "site", p: shapeOf(e.split("@")[0])?.p ?? "" });
+  for (const r of (db.data ?? []) as unknown as { email: string }[]) {
+    const e = String(r.email ?? "").toLowerCase();
+    if (e) push({ e, src: "db", p: shapeOf(e.split("@")[0])?.p ?? "" });
+  }
+  return { known, pages: site.pages };
+}
+
+export type FindPlan = { list: Candidate[]; guess: string; why: string; known: Known[] };
+
+/** the addresses to ask, best first, and the domain's pattern if one is known */
+export async function findPlan(sb: SupabaseClient, first: string, last: string, domain: string): Promise<FindPlan> {
+  const [global, dom] = await Promise.all([globalWeights(sb), domainKnown(sb, domain)]);
+  const order = orderPatterns(domainWeights(dom.known), global);
+  const { guess, why } = domainGuess(dom.known);
+  const none = dom.pages ? `no person's address on ${dom.pages} page${dom.pages === 1 ? "" : "s"} of its website`
+                         : "its website could not be read";
+  return { list: candidates(first, last, domain, order), guess, why: guess ? why : none, known: dom.known.slice(0, 30) };
+}

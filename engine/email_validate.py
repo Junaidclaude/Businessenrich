@@ -232,15 +232,25 @@ def best_count_col(db):
         and table_name = 'email_best' and column_name = 'likely_good_count'""").fetchone()[0] else "valid_emails"
 
 
+def fold_events(rows):
+    """[(email, event)] oldest first -> cleaned address -> set of events. A bounce_cleared (email_check_12.sql: a test
+    click undone, or the address worked) cancels the hard_bounce before it; a later hard_bounce counts again."""
+    out = defaultdict(set)
+    for em, ev in rows:
+        key = R.clean(em)[0]
+        if ev == "bounce_cleared":
+            out[key].discard("hard_bounce")
+        else:
+            out[key].add(ev)
+    return out
+
+
 def read_events(db):
     """cleaned address -> set of email_events (engine/sql/email_check_5.sql); {} until that table exists. An event counts
     for the address on every business (an unsubscribe or a bounce belongs to the address, not to one listing)."""
     if not db.execute("select to_regclass('public.email_events')").fetchone()[0]:
         return {}
-    out = defaultdict(set)
-    for em, ev in db.execute("select email, event from public.email_events").fetchall():
-        out[R.clean(em)[0]].add(ev)
-    return out
+    return fold_events(db.execute("select email, event from public.email_events order by event_at, id").fetchall())
 
 
 def daily_refresh_on(env):

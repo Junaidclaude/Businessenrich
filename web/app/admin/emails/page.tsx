@@ -5,12 +5,14 @@ import VerifyTab from "./_parts/VerifyTab";
 import DatabaseTab from "./_parts/DatabaseTab";
 import OverviewTab, { type Progress } from "./_parts/OverviewTab";
 import StepsTab from "./_parts/StepsTab";
+import FindTab from "./_parts/FindTab";
 import { CheckerBadge, IpStatus, checkerOnline, n, one, type Beat, type SmtpHost } from "./_parts/ui";
 
 export const dynamic = "force-dynamic";
 
 // Admin > Email check: Hunter-style email verifier.
 //   Verify          one typed email (answer in seconds) and bulk lists (paste / CSV upload, progress, CSV download)
+//   Find email      a person's address at a company: the usual name patterns asked at its mail server
 //   Database emails your companies' emails by keyword / category / place / business match: how many are verified /
 //                   unverified / risky / unknown / invalid / not checked, tick rows and validate them
 //   Overview        all emails, business match, full checks, why emails fail
@@ -20,6 +22,7 @@ export const dynamic = "force-dynamic";
 // shows their progress. Everything runs as the logged-in admin (the layout checked it).
 const TABS = [
   { key: "verify", label: "Verify" },
+  { key: "find", label: "Find email" },
   { key: "database", label: "Database emails" },
   { key: "overview", label: "Overview" },
   { key: "steps", label: "How it works" },
@@ -94,6 +97,7 @@ export default async function EmailCheckPage({ searchParams }: {
       {err && <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{err}</div>}
 
       {tab === "verify" && <VerifyTab supabase={supabase} sp={sp} online={online} />}
+      {tab === "find" && <FindTab supabase={supabase} sp={sp} online={online} />}
       {tab === "database" && <DatabaseTab supabase={supabase} sp={sp} online={online} />}
       {tab === "overview" && <OverviewTab supabase={supabase} p={p} online={online} />}
       {tab === "steps" && <StepsTab supabase={supabase} sp={sp} online={online} />}

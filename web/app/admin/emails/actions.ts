@@ -11,6 +11,8 @@ import { isAdmin } from "@/lib/admin";
 import { applyFilters } from "@/lib/companiesQuery";
 import { dbFilters, dbSelect } from "@/lib/emailDb";
 import { COMPANIES_MAX, LIST_MAX } from "@/lib/emailCheck";
+import { domainOf, findLabel, isFreeDomain, nameParts } from "@/lib/emailFinder";
+import { findPlan } from "@/lib/emailFinderData";
 
 async function adminClient() {
   const { env, problem } = readPublicEnv();
@@ -89,6 +91,61 @@ export async function verifyList(fd: FormData): Promise<void> {
     go(back, "err", "Could not start the check: " + errText(e));
   }
   go(back, "msg", `“${label}”: ${rows.length.toLocaleString()} emails are being checked.`, { job: String(id) });
+}
+
+/** Find a person's email: the usual patterns on the company's domain, checked as one list (the order = the most
+ *  common pattern first; the list's positions keep it). */
+export async function findEmail(fd: FormData): Promise<void> {
+  const back = "/admin/emails?tab=find";
+  const first = String(fd.get("first") ?? "").trim().slice(0, 60);
+  const last = String(fd.get("last") ?? "").trim().slice(0, 60);
+  const domain = domainOf(String(fd.get("site") ?? "").slice(0, 300));
+  if (!domain) go(back, "err", "Type the company's website or domain (for example shop.com.au).");
+  if (isFreeDomain(domain)) go(back, "err", `${domain} is a free mail provider: a person's address there cannot be found from the company. Use the company's own domain.`);
+  if (!nameParts(first).length) go(back, "err", "Type at least the first name (letters).");
+  let id = 0;
+  try {
+    const supabase = await adminClient();
+    // the order is the answer on an accept-all server: the domain's own pattern first, then the most used ones
+    const plan = await findPlan(supabase, first, last, domain);
+    const { data, error } = await supabase.rpc("email_verify_emails", {
+      p_label: findLabel(first, last, domain), p_rows: plan.list.map((c) => ({ e: c.email, c: "", w: "" })),
+    });
+    if (error) throw new Error(error.message);
+    id = Number(data);
+    // remembered for the result page and the next searches (skipped quietly until email_check_11.sql is run)
+    await supabase.from("email_finder_searches").insert({
+      job_id: id, domain, first_name: first, last_name: last, guess: plan.guess, guess_why: plan.why.slice(0, 300),
+      known: plan.known,
+    });
+  } catch (e) {
+    go(back, "err", "Could not start the search: " + errText(e));
+  }
+  go(back, "msg", "", { job: String(id) });
+}
+
+/** Find email: mark a guessed address "worked" (a reply), "bounced", or undo the mark ("cleared"). The next search on
+ *  that domain puts the pattern that worked first; a bounce also marks the address invalid everywhere (email_events
+ *  hard_bounce), which worked / undo cancel again (bounce_cleared, engine/sql/email_check_12.sql). */
+export async function markFind(fd: FormData): Promise<void> {
+  const job = Number(fd.get("job")) || 0;
+  const email = String(fd.get("email") ?? "").trim().toLowerCase().slice(0, 254);
+  const outcome = String(fd.get("outcome") ?? "");
+  const pattern = String(fd.get("pattern") ?? "").slice(0, 20);
+  const back = `/admin/emails?tab=find&job=${job}`;
+  if (!job || !EMAIL_LIKE.test(email) || !["worked", "bounced", "cleared"].includes(outcome)) go(back, "err", "Nothing to mark.");
+  try {
+    const supabase = await adminClient();
+    const { error } = await supabase.rpc("email_finder_mark", { p_job: job, p_email: email, p_outcome: outcome, p_pattern: pattern });
+    if (error) throw new Error(error.message);
+  } catch (e) {
+    go(back, "err", "Could not save the mark: " + errText(e));
+  }
+  go(back, "msg", outcome === "worked"
+    ? `${email}: marked as worked. Searches on this domain now try its pattern first.`
+    : outcome === "bounced"
+      ? `${email}: marked as bounced. It counts as invalid now, and its pattern goes last on this domain.`
+      : `${email}: mark undone. A bounce from it no longer counts.`);
 }
 
 /**

@@ -1,0 +1,312 @@
+// Admin > Email check > Find email: from a company's website and a person's first / last name, make the usual
+// address patterns. They are checked as an ordinary verify list (email_verify_emails): the email checker asks the
+// domain's mail server about each one (no email is sent) and tests a made-up address to spot accept-all servers.
+// The guesses live only in that list; nothing is written to the companies.
+//
+// The ORDER of the patterns is the answer when the server says yes to every address (accept-all), so it is learned:
+//   1. the domain's own pattern   addresses already known at that domain: our database, earlier finds (verified),
+//                                 your feedback (worked / bounced) and the company's own contact / about / team pages
+//   2. our data                   how often each pattern is used across all the business emails we hold
+//   3. a fixed order              first.last, first, flast … when nothing else is known
+// engine/sql/email_check_11.sql stores each search (email_finder_searches) and the feedback (email_finder_feedback).
+
+/** the label of a find job; FindTab lists the jobs whose label starts with it */
+export const FIND_PREFIX = "Find: ";
+
+/** free / big mail providers: a person's address there cannot be guessed from the company, and asking Gmail about
+ *  a dozen made-up names is pointless */
+const FREE = new Set([
+  "gmail.com", "googlemail.com", "yahoo.com", "yahoo.com.au", "ymail.com", "hotmail.com", "hotmail.co.uk", "outlook.com",
+  "outlook.com.au", "live.com", "live.com.au", "msn.com", "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com",
+  "bigpond.com", "bigpond.net.au", "optusnet.com.au", "gmx.com", "zoho.com", "yandex.com", "mail.com", "xtra.co.nz",
+]);
+
+/** "https://www.Shop.com.au/contact" | "shop.com.au" | "jane@shop.com.au" -> "shop.com.au" ('' = not a domain) */
+export function domainOf(input: string): string {
+  let s = input.trim().toLowerCase();
+  if (s.includes("@") && !s.includes("/")) s = s.split("@").pop() ?? "";
+  s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, "").split(/[/?#:]/)[0].replace(/^www\d?\./, "").replace(/\.$/, "");
+  return /^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(s) ? s : "";
+}
+
+export const isFreeDomain = (d: string) => FREE.has(d);
+
+/** "José-Luis" -> ["jose", "luis"]; "van der Berg" -> ["van", "der", "berg"] (letters only, accents removed) */
+export function nameParts(name: string): string[] {
+  return name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(/[^a-z]+/).filter(Boolean);
+}
+
+/** the patterns in the fixed order (used when nothing better is known) */
+const PATTERNS: [string, (f: string, l: string) => string][] = [
+  ["first.last", (f, l) => `${f}.${l}`],
+  ["first", (f) => f],
+  ["flast", (f, l) => `${f[0]}${l}`],
+  ["firstlast", (f, l) => `${f}${l}`],
+  ["f.last", (f, l) => `${f[0]}.${l}`],
+  ["first_last", (f, l) => `${f}_${l}`],
+  ["firstl", (f, l) => `${f}${l[0]}`],
+  ["first.l", (f, l) => `${f}.${l[0]}`],
+  ["last", (_f, l) => l],
+  ["last.first", (f, l) => `${l}.${f}`],
+  ["lastf", (f, l) => `${l}${f[0]}`],
+  ["first-last", (f, l) => `${f}-${l}`],
+  ["lastfirst", (f, l) => `${l}${f}`],
+];
+export const PATTERN_KEYS = PATTERNS.map(([p]) => p);
+const MAKE = new Map(PATTERNS);
+
+/** pattern -> how the address looks for Jane Smith ("first.last" -> "jane.smith@") */
+export const patternExample = (p: string) => (MAKE.get(p)?.("jane", "smith") ?? p) + "@";
+
+export type Candidate = { email: string; pattern: string };
+
+/** the addresses to check, in the given pattern order (default: the fixed order), no doubles. Without a last name
+ *  only first@. */
+export function candidates(first: string, last: string, domain: string, order: string[] = PATTERN_KEYS): Candidate[] {
+  const f = nameParts(first).join("");
+  const l = nameParts(last).join("");
+  if (!f || !domain) return [];
+  const out = new Map<string, string>();
+  for (const pattern of order) {
+    const make = MAKE.get(pattern);
+    if (!make || (!l && pattern !== "first")) continue;
+    const local = make(f, l).slice(0, 64);
+    if (local && !out.has(local)) out.set(local, pattern);
+  }
+  return [...out].map(([local, pattern]) => ({ email: `${local}@${domain}`, pattern }));
+}
+
+/** the pattern of an address of THIS person: every split of the name into first / last is tried ("Mary Ann Lee").
+ *  '' = none of the patterns. */
+export function patternOf(local: string, first: string, last: string): string {
+  const words = [...nameParts(first), ...nameParts(last)];
+  const lc = local.toLowerCase();
+  for (let k = 1; k <= words.length; k++) {
+    const f = words.slice(0, k).join("");
+    const l = words.slice(k).join("");
+    for (const [p, make] of PATTERNS) {
+      if (!l && p !== "first") continue;
+      if (make(f, l) === lc) return p;
+    }
+  }
+  return "";
+}
+
+// --- the pattern of an address whose owner is not known ------------------------------------------------------------
+
+/** role / business words: such an address says nothing about how people's addresses are written */
+const ROLE = new Set(`
+info information admin administration administrator office contact contactus enquiries enquiry inquiries inquiry hello
+hi hey sales support help helpdesk service services customerservice customercare care accounts account accounting
+billing invoices invoice finance payments reception frontdesk bookings booking book reservations reserve appointments
+appointment mail email team staff hr jobs careers career recruitment recruiting marketing media press pr news
+newsletter events orders order shop store retail wholesale trade manager management general gm studio clinic practice
+practicemanager feedback complaints privacy legal compliance it tech webmaster web website online social community
+fundraising donations donate volunteer volunteers membership members partners partnerships enrol enrolments
+enrollments admissions school library rentals leasing property propertymanagement abuse security operations ops
+dispatch warehouse projects quotes quote estimates bookkeeping payroll communications comms noreply customer main
+director directors owner accountsreceivable accountspayable workshop parts
+`.split(/\s+/).filter(Boolean));
+
+/** common first names (to read jane@ / janes@ / janesmith@ without knowing the person) */
+const FIRST_NAMES = new Set(`
+aaron abbey abby abdul adam adrian agnes ahmed aidan aiden alan albert alex alexander alexandra alexis ali alice alicia
+alison allan amanda amber amelia amir amit amy ana andre andrea andrew andy angela angus anil anita ann anna anne annie
+anthony anton april arjun arthur ashley ashok audrey austin ava barbara barry beau belinda ben benjamin bernard beth
+bethany betty bill blake bob bonnie brad bradley brandon brendan brenda brett brian bridget brittany brooke bruce bryan
+caitlin callum calvin cameron camilla carl carla carlos carmen carol caroline carolyn casey cassandra catherine cathy
+chad charles charlie charlotte chelsea cheryl chloe chris christian christina christine christopher claire clara clare
+claudia clint cody colin connor craig cristina cynthia dale damian damien dan dana daniel daniela danielle danny darren
+dave david dean deb debbie deborah denise dennis derek desmond diana diane dimitri dinesh dominic don donna doug
+douglas dylan eddie edward eileen elaine eleanor elena elijah elizabeth ella ellen ellie emily emma eric erica
+erin ethan eva evan evelyn fatima felicity felix fiona frank fred freya gabriel gail gary gavin gemma geoff geoffrey
+george georgia gerard gina glen glenn gloria grace graeme graham grant greg gregory hamish hannah harry harvey hayden
+heather helen henry holly hugh hugo ian imogen isaac isabel isabella isla jack jackie jackson jacob jade jake james
+jamie jan jane janet janice jarrod jasmine jason jay jayden jean jeff jeffrey jenna jennifer jenny jeremy jesse jessica
+jill jim joan joanne jodie joe joel john johnny jon jonathan jordan jose joseph josh joshua joy joyce judith judy
+julia julian julie justin kara karen kate katherine kathleen kathryn kathy katie kay kayla keith kelly ken kendall
+kenneth kerry kevin kieran kim kimberley kirsty kris kristen kumar kylie lachlan laura lauren lawrence leah lee leigh
+leo leon lewis liam lily linda lindsay lisa liz logan lorraine louis louise lucas lucy luke lydia lynda lynn madeleine
+madison maggie malcolm mandy manoj marcus margaret maria marie marilyn mark martin mary mason matt matthew max maya
+megan mel melanie melissa mia michael michelle mick mike mitchell mohamed mohammed molly monica morgan muhammad nadia
+nancy naomi natalie natasha nathan neil nicholas nick nicola nicole nigel nina noah norman oliver olivia omar oscar
+owen paige pam pamela patricia patrick paul paula pauline penny pete peter phil philip phillip phoebe pooja priya
+rachael rachel rahul raj rajesh ralph ravi ray raymond rebecca renee rhys richard rick rob robert robin rod rodney
+roger ronald rose ross ruby russell ruth ryan sally sam samantha samuel sandra sara sarah scott sean shane shannon
+sharon shaun shawn sheila shelley sherry simon sofia sonia sophie stacey stephanie stephen steve steven stuart sue
+susan suzanne sylvia tamara tania tanya tara ted terry tess thomas tim timothy tina toby todd tom tony tracey tracy
+travis trent trevor troy tyler valerie vanessa veronica vicki victor victoria vijay vincent vivian wayne wendy will
+william xavier yvonne zac zach zachary zoe
+`.split(/\s+/).filter(Boolean));
+
+/** the first name an address starts with (the longest), '' = none */
+function nameAtStart(t: string): string {
+  for (let k = Math.min(t.length, 12); k >= 3; k--) if (FIRST_NAMES.has(t.slice(0, k))) return t.slice(0, k);
+  return "";
+}
+
+/**
+ * The pattern an address at a company shows when its owner is not known, with how sure that reading is (w, 0..1).
+ * null = it tells nothing (a role address, a word, digits). "jane.smith" -> first.last; "j.smith" -> f.last;
+ * "jane" -> first; "janes" -> firstl; "janesmith" -> firstlast (only with a known first name at the start).
+ */
+export function shapeOf(local: string): { p: string; w: number } | null {
+  const t = local.toLowerCase();
+  if (ROLE.has(t) || /\d/.test(t)) return null;
+  const two = /^([a-z]+)([._-])([a-z]+)$/.exec(t);
+  if (two) {
+    const [, a, sep, b] = two;
+    if (ROLE.has(a) || ROLE.has(b)) return null;
+    if (sep === ".") {
+      if (a.length === 1 && b.length >= 2) return { p: "f.last", w: 1 };
+      if (b.length === 1 && a.length >= 2) return { p: "first.l", w: 1 };
+      if (a.length < 2 || b.length < 2) return null;
+      return FIRST_NAMES.has(b) && !FIRST_NAMES.has(a) ? { p: "last.first", w: 0.8 } : { p: "first.last", w: 1 };
+    }
+    if (a.length < 2 || b.length < 2) return null;
+    return { p: sep === "_" ? "first_last" : "first-last", w: 1 };
+  }
+  if (!/^[a-z]{3,20}$/.test(t)) return null;
+  const n = nameAtStart(t);
+  if (!n) return null;
+  const rest = t.slice(n.length);
+  if (!rest) return { p: "first", w: 1 };
+  if (rest.length === 1) return { p: "firstl", w: 0.7 };
+  if (rest.length >= 3 && !ROLE.has(rest)) return { p: "firstlast", w: 0.5 };
+  return null;
+}
+
+// --- putting it together ----------------------------------------------------------------------------------------------
+
+/** an address known at the domain and its pattern. src: db = our collected emails, find = an earlier find the mail
+ *  server confirmed, feedback = marked by hand (bad = bounced), site = found on the company's own pages now */
+export type Known = { e: string; src: "db" | "find" | "feedback" | "site"; p: string; bad?: boolean };
+
+const SURE = { feedback: 3, find: 2, site: 1, db: 1 } as const;
+
+/** the domain's pattern weights; a pattern that bounced here is strongly negative */
+export function domainWeights(known: Known[]): Record<string, number> {
+  const w: Record<string, number> = {};
+  for (const k of known) {
+    if (!k.p) continue;
+    const sure = k.src === "feedback" || k.src === "find" ? 1 : (shapeOf(k.e.split("@")[0])?.w ?? 0);
+    w[k.p] = (w[k.p] ?? 0) + (k.bad ? -10 : SURE[k.src] * sure);
+  }
+  return w;
+}
+
+/** a base weight per pattern, added to our data: flast@ (jsmith@) cannot be read from an address without knowing
+ *  whose it is, so our data alone would rank it far too low */
+const BASE: Record<string, number> = {
+  "first.last": 6, first: 5, flast: 5, firstlast: 3, "f.last": 2.5, first_last: 1.5, firstl: 1.5, "first.l": 1, last: 1,
+};
+
+/** how likely a pattern is from our data alone (square root of its count, so one very common pattern does not take
+ *  everything, plus the base weight) */
+const share = (global: Record<string, number>, p: string) => Math.sqrt(Math.max(0, global[p] ?? 0)) + (BASE[p] ?? 0.5);
+
+/** the pattern order: the domain's own first (bounced ones last), then our data, then the fixed order */
+export function orderPatterns(domain: Record<string, number>, global: Record<string, number>): string[] {
+  const score = (p: string, i: number) => (domain[p] ?? 0) * 1000 + share(global, p) - i * 0.001;
+  return PATTERN_KEYS.map((p, i) => [p, score(p, i)] as const).sort((a, b) => b[1] - a[1]).map(([p]) => p);
+}
+
+/** the domain's pattern and where it comes from ('' = not known): "2 addresses on its website, 1 that worked" */
+export function domainGuess(known: Known[]): { guess: string; why: string } {
+  const best = Object.entries(domainWeights(known)).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])[0];
+  if (!best) return { guess: "", why: "" };
+  const of = known.filter((k) => k.p === best[0] && !k.bad);
+  const count = (src: Known["src"], one: string, many: string) => {
+    const c = of.filter((k) => k.src === src).length;
+    return c ? `${c} ${c === 1 ? one : many}` : "";
+  };
+  const why = [
+    count("feedback", "address that worked", "addresses that worked"),
+    count("find", "address the mail server confirmed", "addresses the mail server confirmed"),
+    count("site", "address on its website", "addresses on its website"),
+    count("db", "address in our data", "addresses in our data"),
+  ].filter(Boolean).join(", ");
+  return { guess: best[0], why };
+}
+
+/**
+ * The chance (0..100) that each guess is the person's address when the mail server cannot tell (accept-all, no
+ * answer). patterns = the patterns of those guesses ('' = not one of ours). The domain's own pattern gets 60..90
+ * (more and surer addresses showing it = more); the rest is shared by how often each pattern is used in our data
+ * (share: square root plus a base weight). A pattern that bounced on this domain gets 0.
+ * At least 10 is always left for "none of these" (another format, or the person is not there).
+ */
+export function guessScores(patterns: string[], known: Known[], global: Record<string, number>): number[] {
+  const dw = domainWeights(known);
+  const ok = (p: string) => !!p && (dw[p] ?? 0) >= 0;
+  const best = Object.entries(dw).filter(([p, v]) => v > 0 && patterns.includes(p)).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+  const top = best ? Math.min(90, 45 + 15 * dw[best]) : 0;
+  const rest = best ? Math.max(0, 90 - top) : 85;
+  const others = patterns.filter((p) => ok(p) && p !== best);
+  const sum = others.reduce((a, p) => a + share(global, p), 0) || 1;
+  return patterns.map((p) => (p === best && best ? Math.round(top) : ok(p) ? Math.min(50, Math.round((rest * share(global, p)) / sum)) : 0));
+}
+
+/** "Find: Jane Smith @ shop.com.au" */
+export function findLabel(first: string, last: string, domain: string) {
+  return `${FIND_PREFIX}${[first, last].map((s) => s.replace(/\s+/g, " ").trim()).filter(Boolean).join(" ")} @ ${domain}`.slice(0, 80);
+}
+
+// --- the company's own pages -------------------------------------------------------------------------------------------
+
+const UA = "businessenrich-finder/0.1 (reads a company's public contact pages for its email format; obeys robots.txt; max 8 pages)";
+const PAGES = ["/", "/contact", "/contact-us", "/about", "/about-us", "/team", "/our-team", "/staff"];
+
+async function getText(url: string, ms: number): Promise<string> {
+  try {
+    const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "text/html,text/plain" }, redirect: "follow",
+                                   signal: AbortSignal.timeout(ms), cache: "no-store" });
+    if (!res.ok) return "";
+    const type = res.headers.get("content-type") ?? "";
+    if (type && !/text\/|html|xml/.test(type)) return "";
+    return (await res.text()).slice(0, 1_500_000);
+  } catch {
+    return "";
+  }
+}
+
+/** the Disallow rules for every robot ("User-agent: *") */
+export function disallowed(robots: string): string[] {
+  const out: string[] = [];
+  let all = false;
+  let inRules = false;
+  for (const raw of robots.split(/\r?\n/)) {
+    const m = /^([a-z-]+)\s*:\s*(.*)$/i.exec(raw.replace(/#.*/, "").trim());
+    if (!m) continue;
+    const key = m[1].toLowerCase();
+    const value = m[2].trim();
+    if (key === "user-agent") {
+      if (inRules) { all = false; inRules = false; }      // a new group starts
+      if (value === "*") all = true;
+    } else {
+      inRules = true;
+      if (key === "disallow" && all && value) out.push(value);
+    }
+  }
+  return out;
+}
+
+/** the addresses at the domain on its home, contact, about and team pages (read now, robots.txt obeyed).
+ *  pages = how many pages answered. */
+export async function siteEmails(domain: string): Promise<{ emails: string[]; pages: number }> {
+  const base = `https://${domain}`;
+  const rules = disallowed(await getText(`${base}/robots.txt`, 4000));
+  const paths = PAGES.filter((p) => !rules.some((r) => p.startsWith(r)));
+  const texts = await Promise.all(paths.map((p) => getText(base + p, 7000)));
+  const found = new Set<string>();
+  const re = /[a-z0-9._%+-]{1,64}@(?:[a-z0-9-]+\.)+[a-z]{2,63}/gi;
+  for (const html of texts) {
+    const text = html.replace(/&#0*64;|&#x0*40;|%40|\s*\[at\]\s*|\s*\(at\)\s*/gi, "@");
+    for (const m of text.match(re) ?? []) {
+      const e = m.toLowerCase().replace(/^[._%+-]+/, "");
+      const [local, d] = e.split("@");
+      if (local && (d === domain || d.endsWith("." + domain))) found.add(`${local}@${domain}`);
+    }
+  }
+  return { emails: [...found].slice(0, 50), pages: texts.filter(Boolean).length };
+}

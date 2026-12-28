@@ -7,8 +7,9 @@ SAVE BOUNCES AND DO-NOT-CONTACT ADDRESSES (table email_events, add-only: a row i
     python email_event.py list [--event EVENT]                   what is saved
 
 EVENT: hard_bounce (mailbox does not exist) | do_not_contact (never email it) | unsubscribed | complaint |
-       soft_bounce | sent
-What happens (email_rules.py): hard_bounce -> invalid; do_not_contact / unsubscribed / complaint -> suppressed.
+       soft_bounce | sent | bounce_cleared (cancels the hard_bounce before it: a test click, or it worked after all)
+What happens (email_rules.py): hard_bounce -> invalid (until a later bounce_cleared); do_not_contact / unsubscribed /
+complaint -> suppressed.
 All of these get email_checks.do_not_contact = true, and the companies export leaves them out. It counts for the
 address on EVERY business. The next email check (worker, or python email_validate.py --apply) applies it.
 """
@@ -20,7 +21,8 @@ import sys
 import common as C
 import run_sql
 
-EVENTS = ("hard_bounce", "do_not_contact", "unsubscribed", "complaint", "soft_bounce", "sent")
+EVENTS = ("hard_bounce", "do_not_contact", "unsubscribed", "complaint", "soft_bounce", "sent", "bounce_cleared")
+BOUNCE_PAIR = ("hard_bounce", "bounce_cleared")      # these two cancel each other: the latest of them counts
 
 
 def clean(email):
@@ -39,8 +41,22 @@ def parse_when(s):
 
 def add(db, rows, apply):
     """rows: [(email, event, note, when)] -> how many added (events already saved for that address are skipped)"""
-    have = {(e, ev) for e, ev in db.execute("select email, event from public.email_events").fetchall()}
-    new = [r for r in rows if (r[0], r[1]) not in have or r[1] in ("sent", "soft_bounce")]
+    have, last = set(), {}
+    for e, ev in db.execute("select email, event from public.email_events order by event_at, id").fetchall():
+        have.add((e, ev))
+        if ev in BOUNCE_PAIR:
+            last[e] = ev
+    new = []
+    for r in rows:
+        e, ev = r[0], r[1]
+        if ev in BOUNCE_PAIR:
+            now_bounced = last.get(e) == "hard_bounce"
+            if (ev == "hard_bounce") == now_bounced:
+                continue                     # already bounced / nothing to clear (a clear needs a bounce before it)
+            last[e] = ev
+        elif (e, ev) in have and ev not in ("sent", "soft_bounce"):
+            continue
+        new.append(r)
     for e, ev, note, when in new[:20]:
         print(f"  {'ADD ' if apply else 'would add'} {e:40} {ev:15} {note}")
     if len(new) > 20:
