@@ -49,13 +49,13 @@ export const MATCH_STYLE: Record<string, string> = {
 
 export const STATUS_TEXT: Record<string, string> = {
   verified: "Verified", unverified: "Unverified", risky: "Risky", invalid: "Invalid", unknown: "Unknown",
-  suppressed: "Do not contact", none: "No email", pending: "Checking…",
+  suppressed: "Do not contact", none: "No email", pending: "Checking…", not_checked: "Not checked (stopped)",
   likely_good: "Likely good (old rules)", deliverable_unverified: "Deliverable (old rules)", valid: "Valid (old rules)",
 };
 /** short words for tight places (tiles, table cells) */
 export const STATUS_SHORT: Record<string, string> = {
   verified: "Verified", unverified: "Unverified", risky: "Risky", invalid: "Invalid", unknown: "Unknown",
-  suppressed: "Do not contact", none: "No email", pending: "Checking…",
+  suppressed: "Do not contact", none: "No email", pending: "Checking…", not_checked: "Not checked",
   likely_good: "Likely good (old)", deliverable_unverified: "Deliverable (old)", valid: "Valid (old)",
 };
 export const STATUS_HELP: Record<string, string> = {
@@ -63,17 +63,14 @@ export const STATUS_HELP: Record<string, string> = {
   unverified: "format, domain and mail server are fine, but the mailbox itself was not tested: it may not exist (score up to 30)",
   risky: "the mail server says yes to every address (accept-all), or the domain is parked / for sale or never answers",
   invalid: "do not use: a must-pass test failed",
-  unknown: "no clear answer yet (DNS or the mail server): asked again later, never 'invalid'. Its score is provisional",
+  unknown: "no clear answer yet (DNS or the mail server): never 'invalid'",
   suppressed: "do not contact: a no-reply address, unsubscribed, marked an email as spam or on the do-not-contact list. Never email it (whatever the checks say)",
   likely_good: "checked with the old rules (before rules v6): check it again",
   deliverable_unverified: "checked with the old rules (before rules v6): check it again",
   valid: "checked with the old rules (before rules v2): check it again",
 };
 /** the honest note shown next to the results */
-export const MAILBOX_NOTE = "The score says how sure we are that the mailbox exists. Only our own mail server check " +
-  "(SMTP, no email is sent) can make an email “verified”; it is off for now (it needs a server with port 25 open), so " +
-  "an email whose domain takes mail stays “unverified” (score up to 30). The business match (high / medium / low) is " +
-  "a separate number: how well the email fits the company it was found on.";
+export const MAILBOX_NOTE = "Verified = a mail server said yes to this mailbox. Business match is a separate number.";
 /** badge colours (status colours are only used for status, always with the word and icon next to them) */
 export const STATUS_STYLE: Record<string, string> = {
   verified: "bg-emerald-50 text-emerald-700 ring-emerald-200",
@@ -84,12 +81,13 @@ export const STATUS_STYLE: Record<string, string> = {
   unknown: "bg-slate-100 text-slate-600 ring-slate-200",
   none: "bg-slate-100 text-slate-500 ring-slate-200",
   pending: "bg-blue-50 text-blue-700 ring-blue-200",
+  not_checked: "bg-slate-100 text-slate-500 ring-slate-200",
   likely_good: "bg-sky-50 text-sky-800 ring-sky-200",           // old rules: never verified by a mail server
   deliverable_unverified: "bg-sky-50 text-sky-800 ring-sky-200",
   valid: "bg-sky-50 text-sky-800 ring-sky-200",
 };
 export const STATUS_ICON: Record<string, string> = {
-  verified: "✓", unverified: "✉", risky: "!", invalid: "✕", unknown: "?", suppressed: "⊘", none: "–", pending: "…",
+  verified: "✓", unverified: "✉", risky: "!", invalid: "✕", unknown: "?", suppressed: "⊘", none: "–", pending: "…", not_checked: "–",
   likely_good: "✉", deliverable_unverified: "✉", valid: "✉",
 };
 
@@ -154,7 +152,9 @@ export const REASON_TEXT: Record<string, string> = {
   accept_all: "mail server says yes to every address: the mailbox cannot be confirmed",
   catch_all_unclear: "mailbox accepted; the test with a made-up address gave no clear answer",
   smtp_unknown: "mail server gave no clear answer (busy, greylisting or blocked us): asked again later",
-  smtp_no_connect: "could not reach the domain's mail server: asked again later",
+  smtp_no_connect: "mail server did not answer: try again later",
+  smtp_ip_blocked: "mail server blocked our IP: mailbox not tested",
+  smtp_not_probed: "mailbox not tested: our checker did not ask this mail server (paused or not reachable)",
   fixed_format: "cleaned (spaces, mailto:, dots removed)",
   mailbox_not_checked: "the domain takes mail, but the mailbox itself was not tested: it may not exist",
   unpublished: "typed or uploaded, no source shows it (old rules)",
@@ -171,7 +171,7 @@ export const REASON_TONE: Record<string, "good" | "bad" | "info"> = {
   contact_page: "good", structured_data: "good", branch_match: "good", mx_ok: "good", mailbox_ok: "good",
   shared_owner: "info", chain: "info", mailbox_not_checked: "info", free_email: "info", no_website: "info",
   role: "info", random_looking: "info", dns_not_checked: "info", unpublished: "info", fixed_format: "info",
-  smtp_unknown: "info", smtp_no_connect: "info", catch_all_unclear: "info",
+  smtp_unknown: "info", smtp_no_connect: "info", catch_all_unclear: "info", smtp_ip_blocked: "info", smtp_not_probed: "info",
   bad_format: "bad", file_name: "bad", glued_text: "bad", typo_domain: "bad", third_party_known: "bad",
   disposable: "bad", placeholder: "bad", no_reply: "bad", domain_not_found: "bad", null_mx: "bad",
   no_mail_server: "bad", parked_domain: "bad", dns_broken: "bad", mailbox_not_found: "bad", other_domain: "bad",
@@ -185,10 +185,10 @@ export const TONE_STYLE = { good: "bg-emerald-50 text-emerald-700", bad: "bg-red
 // the same lists as HARD / DNC_REASONS / _WORST / _NEUTRAL / _GOOD / _FIRST in engine/email_rules.py
 export const HARD = ["bad_format", "file_name", "glued_text", "typo_domain", "third_party_known", "disposable", "placeholder", "domain_not_found", "null_mx", "no_mail_server", "mailbox_not_found", "hard_bounce"];
 const DNC = ["unsubscribed", "complaint", "do_not_contact", "no_reply"];
-const WORST = ["do_not_contact", "unsubscribed", "complaint", "no_reply", "accept_all", "parked_domain", "third_party_shared", "footer_credit", "near_site_domain", "near_provider_domain", "unreachable_domain", "free_not_on_site", "dns_broken", "no_mx", "shared_unrelated", "shared_other_domain", "other_domain", "dns_failed", "dns_not_checked", "smtp_no_connect", "smtp_unknown", "random_looking", "unpublished", "no_website", "free_email", "role"];
+const WORST = ["do_not_contact", "unsubscribed", "complaint", "no_reply", "accept_all", "parked_domain", "third_party_shared", "footer_credit", "near_site_domain", "near_provider_domain", "unreachable_domain", "free_not_on_site", "dns_broken", "no_mx", "shared_unrelated", "shared_other_domain", "other_domain", "dns_failed", "dns_not_checked", "smtp_ip_blocked", "smtp_no_connect", "smtp_unknown", "smtp_not_probed", "random_looking", "unpublished", "no_website", "free_email", "role"];
 const NEUTRAL = ["free_email", "no_website", "random_looking", "role"];
 const GOOD = ["mailbox_ok", "domain_match", "name_match", "site_name_match", "free_name_match", "named_match", "all_sources_agree", "official_listing", "sources_agree", "contact_page", "found_on_website", "name_partial", "free_name_partial", "person_match", "two_sources", "structured_data", "facebook_page", "branch_match"];
-const FIRST: Record<string, string[]> = {"verified": ["mailbox_ok"], "risky": ["accept_all", "parked_domain", "unreachable_domain"], "unknown": ["dns_failed", "dns_not_checked", "smtp_no_connect", "smtp_unknown"]};
+const FIRST: Record<string, string[]> = {"verified": ["mailbox_ok"], "risky": ["accept_all", "parked_domain", "unreachable_domain"], "unknown": ["dns_failed", "dns_not_checked", "smtp_ip_blocked", "smtp_no_connect", "smtp_unknown", "smtp_not_probed"]};
 
 /** the one reason to show first (same rule as main_reason in engine/email_rules.py): the hard fail or the
  *  do-not-contact reason; verified: the mailbox; risky / unknown: why; unverified: a real minus, else (a company's

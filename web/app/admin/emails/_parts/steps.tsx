@@ -19,10 +19,10 @@ export function stepNote(def: StepDef, st: StepState, reasons: string[], info: I
     case "skip":
       return def.key === "mail_server" && reasons.includes("dns_broken") ? "cannot be checked while the DNS is broken" : "not reached: an earlier step failed";
     case "wait": return "the domain is being looked up…";
-    case "off": return MAILBOX_STEPS.includes(def.key) ? "not tested: our own mail server check is off (it needs port 25)" : "not compared: no company given";
+    case "off": return MAILBOX_STEPS.includes(def.key) ? "not tested: the mailbox check runs only for checks started on this page" : "not compared: no company given";
     case "unknown":
-      if (def.key === "smtp") return reasonText("smtp_no_connect");
-      if (def.key === "mailbox") return reasonText(reasons.includes("smtp_no_connect") ? "smtp_no_connect" : "smtp_unknown");
+      if (def.key === "smtp" || def.key === "mailbox")
+        return reasonText(pick(["smtp_ip_blocked", "smtp_not_probed", "smtp_no_connect"]) ?? (def.key === "smtp" ? "smtp_no_connect" : "smtp_unknown"));
       if (def.key === "catch_all") return reasonText("catch_all_unclear");
       return reasonText(reasons.includes("unreachable_domain") ? "unreachable_domain" : "dns_failed");
     case "fail": case "warn": {

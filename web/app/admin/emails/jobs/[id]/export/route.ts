@@ -15,7 +15,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     c.supabase.from("email_verify_items").select(ITEM_SELECT).eq("job_id", id).order("pos").range(from, to));
   if (error) return new Response("export failed: " + error, { status: 500 });
   // mailbox_tested: true only when a mail server confirmed the mailbox (reason mailbox_ok). mailbox_check: what our
-  // own mail server check answered (accepted / rejected / catch_all / unknown / no_connect; not tested = it did not run).
+  // own mail server check answered (accepted / rejected / catch_all / unknown / no_connect / blocked = our IP refused /
+  // not_probed = not asked from our IP; not tested = it did not run).
   // business_match / match_score: only for a row with a company or website (rules v6, apart from the score).
   const header = ["email_as_given", "email", "status", "score", "mailbox_tested", "mailbox_check", "business_match", "match_score",
     "main_reason", "all_reasons", "type", "free_email", "domain", "mail_server", "typo_suggestion", "company", "website",

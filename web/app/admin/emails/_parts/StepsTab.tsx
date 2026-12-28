@@ -109,7 +109,8 @@ export default async function StepsTab({ supabase, sp, online }: { supabase: Sup
   // website's, or nothing ties the email to the company
   const bizWarn = (items: boolean) => `reasons.ov.{free_not_on_site,near_site_domain},and(reasons.ov.{${BIZ_WARN.join(",")}},` +
     `reasons.not.ov.{${BIZ_PASS.join(",")}}${items ? ",or(company.neq.,website.neq.)" : ""})`;
-  const unknownOf = (key: string) => key === "smtp" ? ["smtp_no_connect"] : key === "mailbox" ? ["smtp_unknown", "smtp_no_connect"]
+  const unknownOf = (key: string) => key === "smtp" ? ["smtp_no_connect", "smtp_ip_blocked", "smtp_not_probed"]
+    : key === "mailbox" ? ["smtp_unknown", "smtp_no_connect", "smtp_ip_blocked", "smtp_not_probed"]
     : key === "catch_all" ? ["catch_all_unclear"] : key === "mail_server" ? ["dns_failed", "unreachable_domain"] : ["dns_failed"];
 
   // ---- the emails of this check (a list: its items; companies / full check: the results saved while it ran)

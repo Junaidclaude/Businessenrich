@@ -7,5 +7,6 @@ pandas==3.1.2          # maps_scraper_full
 requests==2.34.2       # maps_scraper_full
 selenium==4.55.0       # maps_scraper_full
 urllib3==2.8.1         # maps_scraper_full
+psycopg[binary]==3.3.10  # engine: every database script (run_sql.py, worker.py, email_validate.py, ...)
 # Not listed: django (only in "models 1.py" / "models 2.py", which are a blueprint; not installed here, version unknown).
 # pilot_enrich.py uses only the Python standard library.

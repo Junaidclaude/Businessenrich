@@ -1,11 +1,11 @@
 import { safeUrl } from "@/lib/companies";
 import { SocialIcons, SourceBadge } from "@/components/companies/Bits";
-import { MAILBOX_UNTESTED, MATCH_TEXT, PROVISIONAL, STATUS_ICON, STATUS_STYLE, STATUS_TEXT } from "@/lib/emailCheck";
+import { MAILBOX_UNTESTED, MATCH_TEXT, OLD_STATUSES, PROVISIONAL, STATUS_ICON, STATUS_STYLE, STATUS_TEXT } from "@/lib/emailCheck";
 
 /** the Email column's hover: email_best keeps no reasons, so an unverified (or old likely good) best email says
  *  "mailbox untested" here; the company page reads email_checks and shows every reason */
 const statusNote = (s: string) =>
-  s === "unverified" || s === "likely_good" || s === "valid" ? ` (${MAILBOX_UNTESTED})`
+  s === "unverified" || OLD_STATUSES.includes(s) ? ` (${MAILBOX_UNTESTED})`
     : s === "unknown" ? ` (${PROVISIONAL}: no clear answer yet)` : "";
 /** ... and how well it fits the company (rules v6: not part of the score) */
 const matchNote = (m: string | null | undefined, pts: number | null | undefined) => (m ? ` · ${MATCH_TEXT[m] ?? m} ${pts ?? ""}` : "");

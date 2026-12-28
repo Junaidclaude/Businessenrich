@@ -5,7 +5,7 @@ import VerifyTab from "./_parts/VerifyTab";
 import DatabaseTab from "./_parts/DatabaseTab";
 import OverviewTab, { type Progress } from "./_parts/OverviewTab";
 import StepsTab from "./_parts/StepsTab";
-import { CheckerBadge, checkerOnline, n, one, type Beat } from "./_parts/ui";
+import { CheckerBadge, IpStatus, checkerOnline, n, one, type Beat, type SmtpHost } from "./_parts/ui";
 
 export const dynamic = "force-dynamic";
 
@@ -34,11 +34,14 @@ export default async function EmailCheckPage({ searchParams }: {
   const tab = TABS.some((t) => t.key === one(sp.tab)) ? one(sp.tab) : "verify";
   const msg = one(sp.msg).slice(0, 300), err = one(sp.err).slice(0, 300);
 
-  const [progRes, beatRes, liveJobs, liveRuns] = await Promise.all([
+  const [progRes, beatRes, liveJobs, liveRuns, hostRes] = await Promise.all([
     supabase.from("email_check_progress").select("*").maybeSingle(),
-    supabase.from("email_checker_heartbeat").select("name, last_seen, state, message").order("last_seen", { ascending: false }).limit(3),
+    supabase.from("email_checker_heartbeat").select("*").order("last_seen", { ascending: false }).limit(3),
     supabase.from("email_verify_jobs").select("id", { count: "exact", head: true }).in("status", ["queued", "running"]),
     supabase.from("email_check_runs").select("id", { count: "exact", head: true }).in("status", ["queued", "running"]),
+    // the mailbox check's paused / blocked mail servers (email_check_10.sql; missing table = nothing shown)
+    supabase.from("email_smtp_hosts").select("checker, host, provider, state, reason, last_code, last_text, paused_until, updated_at")
+      .neq("state", "ok").order("updated_at", { ascending: false }).limit(20),
   ]);
   const liveCount = (liveJobs.count ?? 0) + (liveRuns.count ?? 0);
   const missing = (e: { message: string } | null) => !!e && /does not exist|schema cache|could not find/i.test(e.message);
@@ -56,6 +59,7 @@ export default async function EmailCheckPage({ searchParams }: {
   const p = (progRes.data ?? null) as Progress | null;
   const beats = (beatRes.data ?? []) as Beat[];
   const online = !!checkerOnline(beats);
+  const hosts = (hostRes.error ? [] : hostRes.data ?? []) as SmtpHost[];
 
   return (
     <main className="space-y-4">
@@ -83,6 +87,8 @@ export default async function EmailCheckPage({ searchParams }: {
           </Link>
         ))}
       </nav>
+
+      <IpStatus beats={beats} hosts={hosts} />
 
       {msg && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{msg}</div>}
       {err && <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{err}</div>}

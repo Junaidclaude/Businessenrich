@@ -5,7 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { safeUrl } from "@/lib/companies";
 import { SENIORITY, SENIORITY_STYLE } from "@/lib/people";
 import {
-  MAILBOX_UNTESTED, MAILBOX_UNTESTED_HELP, MATCH_HELP, MATCH_STYLE, MATCH_TEXT, PROVISIONAL, PROVISIONAL_HELP, STATUS_ICON, STATUS_STYLE,
+  MAILBOX_UNTESTED, MAILBOX_UNTESTED_HELP, MATCH_HELP, MATCH_STYLE, MATCH_TEXT, OLD_STATUSES, PROVISIONAL, PROVISIONAL_HELP, STATUS_ICON, STATUS_STYLE,
   STATUS_TEXT, mailboxTested, mainReason, reasonText,
 } from "@/lib/emailCheck";
 import { Avatar, SocialIcons, SourceBadge, Stars } from "@/components/companies/Bits";
@@ -168,7 +168,7 @@ export default async function CompanyProfile({ params }: { params: Promise<{ id:
                             </span>
                           )}
                           {c.status === "unknown" && <span className="mr-1 text-[10px] font-medium uppercase tracking-wide text-slate-400" title={PROVISIONAL_HELP}>{PROVISIONAL} score</span>}
-                          {(c.status === "likely_good" || c.status === "valid") && !mailboxTested(c.reasons) &&
+                          {OLD_STATUSES.includes(c.status) && !mailboxTested(c.reasons) &&
                             <span className="mr-1 text-slate-500" title={MAILBOX_UNTESTED_HELP}>{MAILBOX_UNTESTED} ·</span>}
                           <span className="text-slate-500">{main ? reasonText(main) : ""}</span>
                           {c.suggestion && <span className="ml-1 text-amber-700">typo? maybe {c.suggestion}</span>}

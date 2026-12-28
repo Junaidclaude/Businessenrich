@@ -17,7 +17,10 @@ our own mailbox check in email_smtp.py.
     python email_validate.py --job 7          run verify job #7 (from the website) once, here
   options: --level offline|dns|smtp   offline = rules only, dns = + mail server lookup (default),
                                       smtp = + ask the mail server about the mailbox ourselves (OFF unless
-                                      EMAIL_SMTP_CHECK=on in engine/.env; needs port 25, see email_smtp.py)
+                                      EMAIL_SMTP_CHECK=on in engine/.env; needs port 25, see email_smtp.py).
+                                      Only servers of EMAIL_SMTP_PROVIDERS (default Google) are asked; every other
+                                      domain stays unknown "not probed from this IP" (never invalid). A per-server
+                                      circuit breaker pauses servers that block us or do not answer.
            --limit N                  only the first N businesses with an email (quick test)
 
 Progress: on screen, and (with --apply / --auto / --run) in the table email_check_runs, which the website shows live.
@@ -565,8 +568,15 @@ def dns_phase(todo, cache, run, quiet):
 
 
 # ------------------------------------------------------------------------------------------------ 3. mailbox (optional)
+BREAKER = S.Breaker()                      # per mail-server host: paused / blocked hosts are not asked (email_smtp.py)
+CHECKER = f"email-checker@{socket.gethostname()}"[:60]   # this machine: its IP status and breaker rows are its own
+DEFAULT_PROVIDERS = "Google"               # from a home IP only Google's mail servers gave clear answers (2026-12-26)
+IP_TEST_HOURS = 6                          # the email checker tests its own IP (email_smtp.self_test) this often
+SMTP_NO_ANSWER = ("unknown", "no_connect", "blocked")    # asked again after SMTP_RETRY_HOURS (never invalid)
+
+
 def smtp_on(env):
-    """our own SMTP mailbox check (email_smtp.py) is OFF unless EMAIL_SMTP_CHECK=on (for a server with port 25 open)"""
+    """our own SMTP mailbox check (email_smtp.py) is OFF unless EMAIL_SMTP_CHECK=on"""
     return (env.get("EMAIL_SMTP_CHECK", "off") or "off").strip().lower() in ("on", "1", "yes", "true")
 
 
@@ -577,52 +587,167 @@ def smtp_bulk(env):
     return smtp_on(env) and (env.get("EMAIL_SMTP_BULK", "off") or "off").strip().lower() in ("on", "1", "yes", "true")
 
 
+def smtp_relay(env):
+    """EMAIL_SMTP_RELAY=user@host[:port]: the SMTP talk runs on that host over SSH (email_smtp.py, RELAY). Sets it up
+    in email_smtp and returns the relay host name ('' = this machine talks to the mail servers itself)"""
+    S.RELAY = (env.get("EMAIL_SMTP_RELAY") or "").strip()
+    S.RELAY_KEY = (env.get("EMAIL_SMTP_RELAY_KEY") or "").strip()
+    return S.relay_label()
+
+
+def smtp_providers(env):
+    """EMAIL_SMTP_PROVIDERS (default Google, with a relay: all): the mail providers whose servers this machine asks.
+    'all' = every server (for a server with a clean IP and its own reverse DNS). Every other domain gets not_probed:
+    unknown, never invalid. Why: from a home IP on the Spamhaus PBL most providers refuse the question (Hostinger:
+    550 5.7.1 blocked using Spamhaus), while Google answers the mailbox question itself (250 / 550 5.1.1)."""
+    raw = (env.get("EMAIL_SMTP_PROVIDERS") or ("all" if smtp_relay(env) else DEFAULT_PROVIDERS)).strip()
+    return {p.strip().lower() for p in re.split(r"[,;]+", raw) if p.strip()}
+
+
+def host_provider(host):
+    """the mail provider of one mail server host (R.MX_PROVIDERS names, else its organisation domain)"""
+    for suf, label in R.MX_PROVIDERS:
+        if host == suf or host.endswith("." + suf):
+            return label
+    return R.org_domain(host)
+
+
+def probe_allowed(mx, providers):
+    """True when the domain's first mail server belongs to a provider this machine asks"""
+    return bool(mx) and ("all" in providers or host_provider(mx[0]).lower() in providers)
+
+
+def smtp_mode(env):
+    """one line for the admin page and --check: what our mailbox check does on this machine"""
+    if not smtp_on(env):
+        return "mailbox check OFF (EMAIL_SMTP_CHECK)"
+    if not env.get("EMAIL_CHECK_HELO") or not env.get("EMAIL_CHECK_FROM"):
+        return "mailbox check ON but no identity (EMAIL_CHECK_HELO / EMAIL_CHECK_FROM)"
+    prov = smtp_providers(env)
+    who = "every mail server" if "all" in prov else "only " + ", ".join(sorted(p.title() for p in prov)) + " mail servers"
+    via = f" from the relay host {smtp_relay(env)} (SSH)" if smtp_relay(env) else ""
+    return f"mailbox check ON: asks {who}{via}; others stay unknown (not probed from this IP)" + \
+        ("; automatic checks too (EMAIL_SMTP_BULK)" if smtp_bulk(env) else "; only checks started on the website")
+
+
 def smtp_fresh(result, at):
-    """True while a saved mailbox answer is still good: 30 days, but unknown / no_connect only SMTP_RETRY_HOURS"""
-    if not result or not at:
+    """True while a saved mailbox answer is still good: 30 days, but unknown / no_connect / blocked only
+    SMTP_RETRY_HOURS; not_probed never (it is our own choice, made again every time)"""
+    if not result or not at or result == "not_probed":
         return False
-    keep = dt.timedelta(hours=SMTP_RETRY_HOURS) if result in ("unknown", "no_connect") else dt.timedelta(days=FRESH_DAYS)
+    keep = dt.timedelta(hours=SMTP_RETRY_HOURS) if result in SMTP_NO_ANSWER else dt.timedelta(days=FRESH_DAYS)
     return now() - at < keep
 
 
 def smtp_ready(env):
-    """(helo, sender, port) when our own mailbox check can run on this machine, else None (it says why)"""
+    """(helo, sender, port, providers) when our own mailbox check is on and has an identity, else None. Port 25 is not
+    tested here: an unstable line is handled per mail server by the circuit breaker (no_connect -> paused)"""
     if not smtp_on(env):
         return None
     helo, sender = env.get("EMAIL_CHECK_HELO", ""), env.get("EMAIL_CHECK_FROM", "")
     if not helo or not sender:
         C.say("mailbox check skipped: EMAIL_CHECK_HELO and EMAIL_CHECK_FROM are not set in engine/.env (see email_smtp.py)")
         return None
-    port = int(env.get("EMAIL_CHECK_PORT", "25") or 25)
-    if not S.port25_open("gmail-smtp-in.l.google.com", port=port):
-        C.say("mailbox check skipped: outgoing port 25 is blocked on this network (the DNS results are still saved)")
-        return None
-    return helo, sender, port
+    relay = smtp_relay(env)
+    if relay:                              # HELO = the relay host's own name (its reverse DNS), not ours
+        helo = (env.get("EMAIL_SMTP_RELAY_HELO") or relay).strip()
+    return helo, sender, int(env.get("EMAIL_CHECK_PORT", "25") or 25), smtp_providers(env)
+
+
+def _has_table(db, name):
+    try:
+        return bool(db.execute("select to_regclass(%s) is not null", (f"public.{name}",)).fetchone()[0])
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def breaker_load(db):
+    """the breaker rows this machine saved before (engine/sql/email_check_10.sql); nothing when the table is missing"""
+    if db is None or not _has_table(db, "email_smtp_hosts"):
+        return
+    BREAKER.load(db.execute("""select host, state, reason, fails, trips, last_code, last_text, paused_until, last_ok_at,
+                                      last_fail_at, provider from public.email_smtp_hosts where checker = %s""",
+                            (CHECKER,)).fetchall())
+
+
+def breaker_save(db):
+    """changed breaker rows -> email_smtp_hosts (the admin page shows them). Never stops a check: trouble is printed"""
+    if db is None:
+        return
+    rows = BREAKER.rows()
+    if not rows:
+        return
+    try:
+        if not _has_table(db, "email_smtp_hosts"):
+            return
+        with db.transaction():
+            db.cursor().executemany(
+                """insert into public.email_smtp_hosts (checker, host, provider, state, reason, fails, trips, last_code,
+                       last_text, paused_until, last_ok_at, last_fail_at, updated_at)
+                   values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+                   on conflict (checker, host) do update set provider = excluded.provider, state = excluded.state,
+                       reason = excluded.reason, fails = excluded.fails, trips = excluded.trips,
+                       last_code = excluded.last_code, last_text = excluded.last_text,
+                       paused_until = excluded.paused_until, last_ok_at = excluded.last_ok_at,
+                       last_fail_at = excluded.last_fail_at, updated_at = now()""",
+                [(CHECKER, h, d["provider"] or host_provider(h), d["state"], d["reason"] or "", d["fails"], d["trips"],
+                  d["code"] or 0, d["text"] or "", d["until"], d["ok_at"], d["fail_at"]) for h, d in rows])
+    except Exception as e:  # noqa: BLE001
+        C.say(f"(could not save the mail server pauses: {C.redact(e)[:200]})")
+
+
+def ip_self_test(env):
+    """does our own domain's mail server answer THIS IP? -> (status, the server's words, host). status: ok | blocked |
+    unknown | no_connect | off. One connection, RCPT TO our own sender address only (email_smtp.self_test)."""
+    ident = smtp_ready(env)
+    if not ident:
+        return "off", smtp_mode(env), ""
+    if (env.get("EMAIL_IP_SELF_TEST", "on") or "on").strip().lower() in ("off", "0", "no", "false"):
+        return "off", "IP self test switched off (EMAIL_IP_SELF_TEST=off)", ""
+    helo, sender, port, _ = ident
+    dom = sender.rsplit("@", 1)[-1].lower()
+    try:
+        info = D.mail_info(dom)
+    except D.DnsError as e:
+        return "unknown", f"the DNS of {dom} gave no answer: {e}"[:300], ""
+    if info.get("status") != "ok" or not info.get("mx"):
+        return "unknown", f"{dom} has no mail server (DNS: {info.get('status')})", ""
+    st, host, words = S.self_test(info["mx"], helo, sender, port, breaker=BREAKER)
+    return st, words, host
 
 
 def smtp_probe(by_dom, cache, ident, run, quiet):
-    """{domain: {emails}} -> {email: (accepted | catch_all | rejected | unknown | no_connect, checked_at)}. What a
+    """{domain: {emails}} -> {email: (accepted | catch_all | rejected | unknown | blocked | no_connect | not_probed,
+    checked_at)}. Domains whose mail server is not of a provider we ask from here: not_probed, no connection. What a
     domain said about a made-up address goes to cache[domain]['smtp'] (normal | catch_all | unknown)."""
-    helo, sender, port = ident
+    helo, sender, port, providers = ident
+    out, t = {}, now()
+    for d in list(by_dom):
+        mx = (cache.get(d) or {}).get("mx") or []
+        if not probe_allowed(mx, providers):
+            e = cache.setdefault(d, {})
+            e["smtp_note"] = f"not probed from this IP ({host_provider(mx[0]) if mx else 'no'} mail server)"[:200]
+            for em in by_dom.pop(d):
+                out[em] = ("not_probed", t)
     jobs = [(d, sorted(ems)[i:i + S.MAX_PER_SESSION]) for d, ems in by_dom.items()
             for i in range(0, len(ems), S.MAX_PER_SESSION)]
-    out, done = {}, 0
+    done = 0
     if not jobs:
         return out
     run.update(f"mailbox check: 0 of {len(jobs):,} batches", force=True)
     if not quiet:
-        C.say(f"mailbox check: {sum(len(e) for e in by_dom.values()):,} addresses on {len(by_dom):,} domains ...")
+        C.say(f"mailbox check: {sum(len(e) for e in by_dom.values()):,} addresses on {len(by_dom):,} domains "
+              f"({len(out):,} addresses not probed from this IP) ...")
     ex = ThreadPoolExecutor(SMTP_THREADS)
-    futs = {ex.submit(S.probe_domain, cache[d]["mx"], ems, helo, sender, port): d for d, ems in jobs}
+    futs = {ex.submit(S.probe_domain, cache[d]["mx"], ems, helo, sender, port, breaker=BREAKER): d for d, ems in jobs}
     try:
         for fut in as_completed(futs):
             d = futs[fut]
             res, catch_all, note = fut.result()
-            t = iso(now())
             e = cache.setdefault(d, {})
             if catch_all is not None or not e.get("smtp"):
                 e["smtp"] = "catch_all" if catch_all else "normal" if catch_all is False else "unknown"
-            e["smtp_note"], e["smtp_at"] = note[:200], t
+            e["smtp_note"], e["smtp_at"] = note[:200], iso(now())
             for em, verdict in res.items():
                 out[em] = ("catch_all" if verdict == "accepted" and catch_all else verdict, now())
             done += 1
@@ -635,12 +760,13 @@ def smtp_probe(by_dom, cache, ident, run, quiet):
     finally:
         ex.shutdown(wait=True, cancel_futures=True)
         save_cache(cache)
+        breaker_save(run.db)
     return out
 
 
 def smtp_phase(work, cache, saved, env, mode, run, quiet):
     if not smtp_on(env):
-        C.say("own mailbox check (SMTP) is OFF: set EMAIL_SMTP_CHECK=on in engine/.env on a server with port 25 open")
+        C.say("own mailbox check (SMTP) is OFF: set EMAIL_SMTP_CHECK=on in engine/.env")
         return {}, "dns"
     ident = smtp_ready(env)
     if not ident:
@@ -681,7 +807,7 @@ def score_all(work, cache, saved, smtp_now):
             "shared_brands": p.f.shared_brands, "sources": list(p.f.sources), "suggestion": p.f.suggestion,
             "dns_status": d["status"] if dns else "", "mx_provider": R.mx_provider(d.get("mx") or [], p.f.domain) if d else "",
             "smtp_result": sm, "smtp_checked_at": sm_at,
-            "level": "smtp" if sm else "dns" if dns else "offline",
+            "level": "smtp" if sm and sm != "not_probed" else "dns" if dns else "offline",
             "algo_version": R.ALGO_VERSION, "_dns_at": ts_of(d.get("at")) if d else None,
             "reason": R.main_reason(why, st), "do_not_contact": R.do_not_contact(st, why),
             "match_score": m_pts, "business_match": m_lab,
@@ -1177,10 +1303,15 @@ def run_job(db, run, job, env):
 class Beat:
     """the email checker's heartbeat, every BEAT_EVERY seconds from its own thread (own database connection)"""
 
-    def __init__(self):
-        self.name = f"email-checker@{socket.gethostname()}"[:60]
+    def __init__(self, env=None):
+        self.name = CHECKER
         self.state, self.message, self.alive = "idle", "starting", True
+        self.ip = None                     # (status, words, host) of the last IP self test, written with the next beat
+        self.mode = smtp_mode(env or {})
         self.db = run_sql.connect()
+        self.ip_cols = bool(self.db.execute("""select count(*) = 4 from information_schema.columns where table_schema = 'public'
+                                               and table_name = 'email_checker_heartbeat'
+                                               and column_name in ('ip_status', 'ip_note', 'ip_checked_at', 'smtp_mode')""").fetchone()[0])
         self.db.execute("""insert into public.email_checker_heartbeat (name, last_seen, state, message, started_at)
                            values (%s, now(), 'idle', 'started', now())
                            on conflict (name) do update set last_seen = now(), state = 'idle', message = 'started',
@@ -1193,6 +1324,17 @@ class Beat:
     def write(self):
         self.db.execute("update public.email_checker_heartbeat set last_seen = now(), state = %s, message = %s where name = %s",
                         (self.state, self.message, self.name))
+        if self.ip_cols:
+            if self.ip:
+                st, words, host = self.ip
+                self.db.execute("""update public.email_checker_heartbeat set ip_status = %s, ip_note = %s, ip_checked_at = now(),
+                                       smtp_mode = %s where name = %s""",
+                                (st, (f"{host}: {words}" if host else words)[:300], self.mode[:300], self.name))
+                self.ip = None
+            else:
+                self.db.execute("update public.email_checker_heartbeat set smtp_mode = %s where name = %s and smtp_mode <> %s",
+                                (self.mode[:300], self.name, self.mode[:300]))
+        breaker_save(self.db)
 
     def _loop(self):
         while self.alive:
@@ -1237,6 +1379,16 @@ def full_check(db, run, mode, level, env):
         C.say(f"   check #{run.id} {status}: {C.redact(err)}")
 
 
+def ip_test_into(beat, env):
+    """the IP self test for the email checker (own thread); the next heartbeat writes its answer"""
+    try:
+        st, words, host = ip_self_test(env)
+    except Exception as e:  # noqa: BLE001
+        st, words, host = "unknown", f"{type(e).__name__}: {e}"[:300], ""
+    C.say(f"{dt.datetime.now():%H:%M:%S} IP self test: {st}" + (f" ({host}: {words})" if host or words else ""))
+    beat.ip = (st, words, host)
+
+
 def serve(env):
     """the EMAIL CHECKER: website jobs within seconds, full checks requested on the website, and every 5 minutes the
     emails nobody checked yet (new Google / Overture rows). Ctrl+C stops it."""
@@ -1244,6 +1396,7 @@ def serve(env):
     C.say(f"{dt.datetime.now():%H:%M:%S} email checker started: looks for work every {SERVE_POLL:g} s, for new emails every "
           f"{AUTO_EVERY // 60} min; daily refresh {'ON' if daily else 'OFF'} (EMAIL_DAILY_REFRESH in engine/.env). Ctrl+C to stop.")
     db, beat, last_auto, waited, ready = None, None, 0.0, False, False
+    last_ip = -IP_TEST_HOURS * 3600.0
     try:
         while not INTERRUPTED.is_set():
             try:
@@ -1262,7 +1415,8 @@ def serve(env):
                         time.sleep(60)
                         continue
                     if beat is None:
-                        beat = Beat()
+                        beat = Beat(env)
+                        breaker_load(db)
                 not_ready = "" if ready else rules_ready(db)    # asked until it is ready, then not again
                 ready = not not_ready
                 if not_ready:                       # jobs stay waiting until the SQL is run (nothing fails)
@@ -1273,6 +1427,10 @@ def serve(env):
                     time.sleep(60)
                     continue
                 beat.set("idle", "waiting for email checks")
+                if smtp_on(env) and env.get("EMAIL_CHECK_HELO") and env.get("EMAIL_CHECK_FROM") and \
+                        time.monotonic() - last_ip >= IP_TEST_HOURS * 3600:
+                    last_ip = time.monotonic()
+                    threading.Thread(target=ip_test_into, args=(beat, env), daemon=True).start()
                 run = JobRun(db)
                 job = run.claim_next()
                 if job:
@@ -1338,12 +1496,30 @@ def setup_check(env):
         except D.DnsError as e:
             C.say(f"  {dom:30} ERROR {e}")
     port = int(env.get("EMAIL_CHECK_PORT", "25") or 25)
-    open25 = S.port25_open("gmail-smtp-in.l.google.com", port=port)
-    C.say(f"port {port} (only for --level smtp): {'open' if open25 else 'BLOCKED on this network: --level smtp will be skipped, the DNS level works'}")
+    if smtp_relay(env):
+        C.say(f"port {port}: this PC does not use it, the relay host {smtp_relay(env)} talks to the mail servers (see the self test)")
+    else:
+        open25 = S.port25_open("gmail-smtp-in.l.google.com", port=port)
+        C.say(f"port {port} (only for the mailbox check): {'open (Gmail greeted us)' if open25 else 'no greeting from Gmail right now (blocked or unstable): mailbox questions get no_connect and the breaker pauses the server; those emails stay unknown, never invalid'}")
     helo, sender = env.get("EMAIL_CHECK_HELO", ""), env.get("EMAIL_CHECK_FROM", "")
+    if helo and sender and smtp_relay(env):
+        helo = (env.get("EMAIL_SMTP_RELAY_HELO") or smtp_relay(env)).strip()     # what the relay host says (HELO)
     C.say(f"mailbox check identity: {f'{helo} / {sender}' if helo and sender else 'not set (only needed for --level smtp)'}")
-    C.say(f"own SMTP mailbox check: {'ON' if smtp_on(env) else 'OFF'} (EMAIL_SMTP_CHECK in engine/.env)")
+    C.say(f"own SMTP mailbox check: {smtp_mode(env)}")
+    if smtp_ready(env):
+        st, words, host = ip_self_test(env)
+        C.say(f"IP self test (RCPT TO our own address at our own mail server): {st}" + (f"  {host}: {words}" if host or words else ""))
+        if st == "blocked":
+            C.say("   -> this IP is refused (a blocklist). Mailbox answers of such servers are not trusted: their emails stay "
+                  "unknown, never invalid. A server with a clean IP and reverse DNS fixes it (see docs/FINAL_STATUS.md)")
     db = run_sql.connect()
+    breaker_save(db)                       # what the self test found out
+    if _has_table(db, "email_smtp_hosts"):
+        for host, state, reason, until, text in db.execute(
+                """select host, state, reason, paused_until, last_text from public.email_smtp_hosts
+                   where checker = %s and state <> 'ok' order by updated_at desc limit 10""", (CHECKER,)).fetchall():
+            C.say(f"  mail server {host}: {state} ({reason})" + (f" until {until:%Y-%m-%d %H:%M} UTC" if until else "") +
+                  f"  {text[:120]}")
     miss = tables_missing(db)
     C.say(f"tables: {'all there' if not miss else 'MISSING ' + ', '.join(miss) + ' -> run engine/sql/email_check_1.sql (a dry run works without them)'}")
     n_biz, n_pairs = db.execute("""select count(distinct b.id), count(*) from (

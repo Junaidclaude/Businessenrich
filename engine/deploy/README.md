@@ -43,3 +43,36 @@ settings > Personal access tokens, read access to this repo only) as the passwor
 
 `engine/.env` holds the service-role key (full database access): it stays on the server only (chmod 600), and the
 SSH private key is never shared.
+
+## Mailbox check (SMTP) on the server
+
+The point of a server is a clean IP: from the home PC most mail servers refuse the mailbox question (the home IP is
+on the Spamhaus PBL, a list of home / dynamic IPs), so the PC asks only Google's servers.
+
+1. Before you pick a provider, ask: is **outgoing port 25** open, and can I set the **reverse DNS (PTR)** of the IP?
+   Many clouds block port 25 by default (Oracle Cloud included; it can be unblocked on request).
+2. DNS of your domain: an A record `mail.yourdomain.com -> server IP`, and the provider's PTR `server IP ->
+   mail.yourdomain.com`.
+3. In the server's `engine/.env`: `EMAIL_SMTP_CHECK=on`, `EMAIL_CHECK_HELO=mail.yourdomain.com`,
+   `EMAIL_CHECK_FROM=` a real mailbox of yours.
+4. `.venv/bin/python engine/email_validate.py --check`: the **IP self test** must say `ok`. Only then add
+   `EMAIL_SMTP_PROVIDERS=all` and restart the service.
+5. Then stop the email checker on the PC (or leave `EMAIL_SMTP_CHECK` off there): two checkers take turns on the
+   website's jobs, and the PC one would answer "not probed from this IP" for every non-Google domain.
+
+## Relay: the PC checker asks the mail servers from another host (no VPS needed)
+
+When this PC cannot use port 25, but a host you have shell access to can (e.g. cPanel hosting with Terminal:
+test `python3 -c "import socket;print(socket.create_connection(('gmail-smtp-in.l.google.com',25),10).recv(99))"`):
+
+1. Upload `engine/email_smtp.py` to `~/relay/email_smtp.py` on that host (cPanel File Manager). Upload it again after
+   every change to that file.
+2. On the PC: `ssh-keygen -t ed25519 -f %USERPROFILE%\.ssh\relay_key -N ""`
+3. On the host (Terminal), allow that key to run ONLY the relay (one line):
+   `echo 'command="python3 ~/relay/email_smtp.py --relay",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty ssh-ed25519 AAAA... relay' >> ~/.ssh/authorized_keys`
+4. engine/.env: `EMAIL_SMTP_RELAY=user@host` and `EMAIL_SMTP_RELAY_KEY=~/.ssh/relay_key`. HELO becomes the host's own
+   name (its reverse DNS), every provider is asked (EMAIL_SMTP_PROVIDERS=all unless set).
+5. `python email_validate.py --check`: the IP self test must say ok. Restart the email checker.
+
+Only the SMTP talk runs there (one SSH call per domain); the database password stays on the PC. On shared hosting
+keep it to checks you start yourself (EMAIL_SMTP_BULK=off): the IP is shared with other sites.

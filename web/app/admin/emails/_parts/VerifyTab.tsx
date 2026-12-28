@@ -4,7 +4,7 @@ import AutoRefresh from "@/components/admin/AutoRefresh";
 import BulkVerifyForm from "@/components/admin/BulkVerifyForm";
 import SubmitButton from "@/components/admin/SubmitButton";
 import {
-  ITEM_SELECT, JOB_SELECT, MAILBOX_NOTE, OLD_STATUSES, REASON_TONE, STATUS_TEXT, TONE_STYLE, mailboxTested, mainReason, reasonText, type VerifyItem, type VerifyJob,
+  ITEM_SELECT, JOB_SELECT, OLD_STATUSES, REASON_TONE, STATUS_TEXT, TONE_STYLE, mailboxTested, mainReason, reasonText, type VerifyItem, type VerifyJob,
 } from "@/lib/emailCheck";
 import { stepStates } from "@/lib/emailSteps";
 import { stopVerifyJob, verifyList, verifyOne } from "../actions";
@@ -37,7 +37,7 @@ function jobCounts(j: VerifyJob) {
 }
 
 function ResultCard({ item, job }: { item: VerifyItem | null; job: VerifyJob }) {
-  if (!item || item.status === "pending" || active(job)) {
+  if (!item || active(job)) {
     return (
       <div className="flex items-center gap-3 rounded-lg border border-blue-100 bg-blue-50/50 p-4 text-sm text-blue-900">
         <span className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-blue-400 border-t-transparent" aria-hidden="true" />
@@ -51,6 +51,11 @@ function ResultCard({ item, job }: { item: VerifyItem | null; job: VerifyJob }) 
   }
   if (job.status === "failed") {
     return <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">The check failed: {job.error || "unknown problem"}</div>;
+  }
+  if (item.status === "pending") {      // the job ended (stopped) before this email was reached: no answer, not "checking"
+    return <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+      Not checked: the check {job.status === "stopped" ? "was stopped" : "ended"} before {item.email_raw} was reached. Verify it again.
+    </div>;
   }
   const business = !!(item.company || item.website);
   const main = mainReason(item.reasons, item.status, business);
@@ -99,7 +104,7 @@ function ResultCard({ item, job }: { item: VerifyItem | null; job: VerifyJob }) 
       {others.length > 0 && (
         <div className="flex flex-wrap gap-1">{others.map((r) => <ReasonChip key={r} code={r} />)}</div>
       )}
-      <p className="text-[11px] text-slate-400">Checked {when(item.checked_at)}. {OLD_STATUSES.includes(item.status) ? "Checked with older rules: check it again for the new status. " : ""}{MAILBOX_NOTE}</p>
+      <p className="text-[11px] text-slate-400">Checked {when(item.checked_at)}.{OLD_STATUSES.includes(item.status) ? " Older rules: check it again." : ""}</p>
     </div>
   );
 }
@@ -239,7 +244,7 @@ export default async function VerifyTab({ supabase, sp, online }: { supabase: Su
                       <div className="truncate font-medium text-slate-800" title={x.email || x.email_raw}>{x.email || x.email_raw}</div>
                       {x.suggestion && <div className="truncate text-xs text-amber-700">did you mean {x.suggestion}?</div>}
                     </td>
-                    <td className={td}><StatusBadge s={x.status} tested={mailboxTested(x.reasons)} /></td>
+                    <td className={td}><StatusBadge s={x.status === "pending" && !active(list) ? "not_checked" : x.status} tested={mailboxTested(x.reasons)} /></td>
                     <td className={td}><StepDots states={stepStates(x.reasons, !!(x.company || x.website), x.status === "pending")} reasons={x.reasons ?? []}
                                                  info={{ domain: x.domain, mx: x.mx_provider, suggestion: x.suggestion }} /></td>
                     <td className={`${td} tabular-nums text-slate-800`}><ScoreCell score={x.score} reasons={x.reasons} pending={x.status === "pending"} status={x.status} /></td>
@@ -290,7 +295,7 @@ export default async function VerifyTab({ supabase, sp, online }: { supabase: Su
                         const x = singleOf.get(j.id)!;
                         return (
                           <div className="flex items-center gap-2">
-                            <StatusBadge s={x.status} tested={mailboxTested(x.reasons)} />
+                            <StatusBadge s={x.status === "pending" && !active(j) ? "not_checked" : x.status} tested={mailboxTested(x.reasons)} />
                             <span className="text-xs text-slate-500">score <b className="text-slate-900"><ScoreCell score={x.score} reasons={x.reasons} status={x.status} /></b></span>
                           </div>
                         );

@@ -72,6 +72,8 @@ export const BIZ_PASS = ["domain_match", "name_match", "site_name_match", "free_
 export const BIZ_WARN = ["name_partial", "free_name_partial", "other_domain", "no_website", "free_email"];
 /** reasons that mean our mail server check got an answer from the server */
 const SMTP_TALKED = ["mailbox_ok", "accept_all", "smtp_unknown", "catch_all_unclear", "mailbox_not_found"];
+/** ... and the ones that mean no answer about the mailbox (step 6 unknown: never invalid) */
+const SMTP_NO_TALK = ["smtp_no_connect", "smtp_ip_blocked", "smtp_not_probed"];
 
 function state(s: StepKey, r: Set<string>, business: boolean, hardLater: boolean): StepState {
   const has = (...k: string[]) => k.some((x) => r.has(x));
@@ -87,9 +89,9 @@ function state(s: StepKey, r: Set<string>, business: boolean, hardLater: boolean
       return has("parked_domain") ? "warn" : hardLater || has("mx_ok") ? "pass" : has("no_mx") ? "warn" : has("dns_broken") ? "skip"
         : has("dns_failed", "unreachable_domain") ? "unknown" : "wait";
     case "smtp":
-      return has(...SMTP_TALKED) ? "pass" : has("smtp_no_connect") ? "unknown" : "off";
+      return has(...SMTP_TALKED) ? "pass" : has(...SMTP_NO_TALK) ? "unknown" : "off";
     case "mailbox":
-      return has("mailbox_ok") ? "pass" : has("accept_all") ? "warn" : has("smtp_unknown", "smtp_no_connect") ? "unknown" : "off";
+      return has("mailbox_ok") ? "pass" : has("accept_all") ? "warn" : has("smtp_unknown", ...SMTP_NO_TALK) ? "unknown" : "off";
     case "catch_all":
       return has("catch_all_unclear") ? "unknown" : has("mailbox_ok") ? "pass" : has("accept_all") ? "warn" : "off";
     case "looks_real":
@@ -240,8 +242,10 @@ export function scoreBreakdown(reasons: string[] | null | undefined, saved?: num
     else add("8. A made-up address was refused: not accept-all", POINTS.catch_all, "catch_all");
   } else if (has("accept_all")) add("7. Accepted, but the server says yes to every address: risky", ACCEPT_ALL_POINTS, "mailbox");
   else if (has("smtp_unknown")) note("7. The mail server gave no clear answer: asked again later", "mailbox");
-  else if (has("smtp_no_connect")) note("6. Could not reach the mail server: asked again later", "smtp");
-  else if (has("mx_ok", "no_mx")) note("6–8. Mailbox not tested (our mail server check is off): it may not exist", "mailbox");
+  else if (has("smtp_no_connect")) note("6. Mail server did not answer: try again later", "smtp");
+  else if (has("smtp_ip_blocked")) note("6. Mail server blocked our IP: mailbox not tested", "smtp");
+  else if (has("smtp_not_probed")) note("6–8. Mailbox not tested: our checker did not ask this mail server", "smtp");
+  else if (has("mx_ok", "no_mx")) note("6–8. Mailbox not tested (verify it on the Verify tab): it may not exist", "mailbox");
   return oldRules(lines, lines.reduce((a, l) => a + (l.pts ?? 0), 0), saved);
 }
 

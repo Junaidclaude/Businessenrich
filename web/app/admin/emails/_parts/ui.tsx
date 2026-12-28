@@ -1,6 +1,6 @@
 import Link from "next/link";
 import {
-  CHECKER_ONLINE_SECONDS, JOB_STYLE, JOB_TEXT, MAILBOX_UNTESTED, MAILBOX_UNTESTED_HELP, REASON_TONE, STATUS_ICON, STATUS_STYLE, STATUS_TEXT,
+  CHECKER_ONLINE_SECONDS, JOB_STYLE, JOB_TEXT, MAILBOX_UNTESTED, MAILBOX_UNTESTED_HELP, OLD_STATUSES, REASON_TONE, STATUS_ICON, STATUS_STYLE, STATUS_TEXT,
   TONE_STYLE, reasonText,
 } from "@/lib/emailCheck";
 
@@ -29,7 +29,7 @@ export function StatusBadge({ s, big = false, tested = false, note = true }: { s
       <span aria-hidden="true">{STATUS_ICON[s] ?? "?"}</span>{STATUS_TEXT[s] ?? s}
     </span>
   );
-  if (!note || tested || (s !== "likely_good" && s !== "valid")) return pill;
+  if (!note || tested || !OLD_STATUSES.includes(s)) return pill;
   return (
     <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
       {pill}<span className={`whitespace-nowrap text-slate-500 ${big ? "text-xs" : "text-[11px]"}`} title={MAILBOX_UNTESTED_HELP}>{MAILBOX_UNTESTED}</span>
@@ -93,7 +93,28 @@ export function Kpi({ title, value, sub, href, active = false, status }: {
   return href ? <Link href={href} className={`${cls} hover:border-indigo-200 hover:bg-indigo-50/40`}>{body}</Link> : <div className={cls}>{body}</div>;
 }
 
-export type Beat = { name: string; last_seen: string; state: string; message: string };
+export type Beat = { name: string; last_seen: string; state: string; message: string;
+  ip_status?: string; ip_note?: string; ip_checked_at?: string | null; smtp_mode?: string };
+/** one mail server in the mailbox check's circuit breaker (email_smtp_hosts): about OUR IP, never about a mailbox */
+export type SmtpHost = { checker: string; host: string; provider: string; state: string; reason: string; last_code: number;
+  last_text: string; paused_until: string | null; updated_at: string };
+
+/** ONE line, only when the mailbox test cannot work from the checker's machine (about OUR IP, never a mailbox) */
+export function IpStatus({ beats, hosts }: { beats: Beat[]; hosts: SmtpHost[] }) {
+  const b = checkerOnline(beats); // an offline checker's old IP status says nothing about now (the badge says offline)
+  if (!b) return null;
+  const open = hosts.filter((h) => h.checker === b.name && h.paused_until && new Date(h.paused_until).getTime() > Date.now());
+  const blockedBy = open.find((h) => h.reason === "ip_blocked")?.host ?? (b.ip_status === "blocked" ? (b.ip_note ?? "").split(":")[0] : "");
+  const silent = open.some((h) => h.reason === "no_connect");
+  if (!blockedBy && !silent) return null;
+  const words = [b.ip_note, ...open.map((h) => `${h.host}: ${h.last_code ? `${h.last_code} ` : ""}${h.last_text}`)].filter(Boolean).join("\n");
+  const why = [blockedBy && `${blockedBy} blocks our IP`, silent && "port 25 gets no answer"].filter(Boolean).join(", ");
+  return (
+    <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" title={words}>
+      Mailbox test not possible right now ({why}). Those emails show “unknown”, not invalid.
+    </p>
+  );
+}
 
 export function checkerOnline(beats: Beat[]) {
   const now = Date.now();

@@ -29,8 +29,9 @@ Status (decided by the tests, not by a score band):
    unverified  format, domain and mail server are fine, the mailbox was not tested (score 20-30)
    risky       the mail server says yes to every address (accept-all), a parked / for-sale domain, or a domain that
                gave no DNS answer on 5 runs over 14+ days (unreachable_domain)
-   unknown     no clear answer yet: DNS gave none (timeout, server failure), or the mail server gave none or could
-               not be reached; asked again later
+   unknown     no clear answer yet: DNS gave none (timeout, server failure), the mail server gave none or could not
+               be reached, the mail server refused OUR checker (its IP on a blocklist: smtp_ip_blocked), or we did
+               not ask it from this IP (smtp_not_probed); asked again later. Never invalid.
    invalid     a must-pass test failed: not an email / file name / text glued to the end / typo in the domain (a
                fix is SUGGESTED, the email is never changed) / throw-away service / template or placeholder / known
                third party / domain does not exist / domain takes no mail (null MX, or no MX and no address) / the
@@ -725,6 +726,9 @@ QUALITY = {"uberall": ("official_listing", 8), "birdeye": ("official_listing", 8
            "website": ("found_on_website", 5), "website_old": ("found_on_website", 5), "meta": ("facebook_page", 3)}
 SOURCE_REASON = {k: v[0] for k, v in QUALITY.items()}
 DNS_HARD = {"nxdomain": "domain_not_found", "null_mx": "null_mx", "no_mail": "no_mail_server"}   # parked: risky (v4)
+# mailbox check answers that say nothing about the mailbox -> status unknown with this reason (never invalid)
+SMTP_UNKNOWN = {"unknown": "smtp_unknown", "no_connect": "smtp_no_connect", "blocked": "smtp_ip_blocked",
+                "not_probed": "smtp_not_probed"}
 
 
 def match(f, business=True):
@@ -793,7 +797,8 @@ def score(f, dns=None, smtp="", business=True, published=True, events=()):
     dns = {'status': ok | no_mx | null_mx | nxdomain | no_mail | parked | unreachable | error | servfail,
     'catch_all': normal | catch_all | unknown | ''} or None (not asked yet). smtp = our own mailbox check: accepted |
     catch_all (accepted by a server that says yes to every address) | rejected | unknown (no clear answer) |
-    no_connect (no mail server reached) | '' (not tested). business = compared with a company: the reasons of match()
+    no_connect (no mail server reached) | blocked (the server refused our checker: says nothing about the mailbox) |
+    not_probed (not asked from this IP) | '' (not tested). business = compared with a company: the reasons of match()
     are added (its numbers come from match()). published: no effect since v6 (kept for the callers).
     events = the email_events of this address (sent / hard_bounce / soft_bounce / complaint / unsubscribed /
     do_not_contact)."""
@@ -838,8 +843,8 @@ def score(f, dns=None, smtp="", business=True, published=True, events=()):
         status = "verified"
     elif smtp == "catch_all":
         pts += ACCEPT_ALL_POINTS; why.append("accept_all"); status = "risky"
-    elif smtp in ("unknown", "no_connect"):
-        why.append("smtp_unknown" if smtp == "unknown" else "smtp_no_connect"); status = "unknown"
+    elif smtp in SMTP_UNKNOWN:
+        why.append(SMTP_UNKNOWN[smtp]); status = "unknown"   # no answer about the mailbox: never invalid
     else:
         why.append("mailbox_not_checked"); status = "unverified"
     return status, pts, why + extra
@@ -905,7 +910,9 @@ REASON_TEXT = {
     "accept_all": "mail server says yes to every address: the mailbox cannot be confirmed",
     "catch_all_unclear": "mailbox accepted; the test with a made-up address gave no clear answer",
     "smtp_unknown": "mail server gave no clear answer (busy, greylisting or blocked us): asked again later",
-    "smtp_no_connect": "could not reach the domain's mail server: asked again later",
+    "smtp_no_connect": "mail server did not answer: try again later",
+    "smtp_ip_blocked": "mail server blocked our IP: mailbox not tested",
+    "smtp_not_probed": "mailbox not tested: our checker did not ask this mail server (paused or not reachable)",
     "fixed_format": "cleaned (spaces, mailto:, dots removed)",
     "mailbox_not_checked": "the domain takes mail, but the mailbox itself was not tested: it may not exist",
     "unpublished": "typed or uploaded, no source shows it (old rules)",
@@ -929,14 +936,15 @@ HARD = ("bad_format", "file_name", "glued_text", "typo_domain", "third_party_kno
 _WORST = ("do_not_contact", "unsubscribed", "complaint", "no_reply", "accept_all", "parked_domain", "third_party_shared",
           "footer_credit", "near_site_domain", "near_provider_domain", "unreachable_domain", "free_not_on_site",
           "dns_broken", "no_mx", "shared_unrelated", "shared_other_domain", "other_domain", "dns_failed",
-          "dns_not_checked", "smtp_no_connect", "smtp_unknown", "random_looking", "unpublished", "no_website",
-          "free_email", "role")
+          "dns_not_checked", "smtp_ip_blocked", "smtp_no_connect", "smtp_unknown", "smtp_not_probed", "random_looking",
+          "unpublished", "no_website", "free_email", "role")
 _NEUTRAL = ("free_email", "no_website", "random_looking", "role")     # shown, but they cost no points
 _GOOD = ("mailbox_ok", "domain_match", "name_match", "site_name_match", "free_name_match", "named_match",
          "all_sources_agree", "official_listing", "sources_agree", "contact_page", "found_on_website", "name_partial",
          "free_name_partial", "person_match", "two_sources", "structured_data", "facebook_page", "branch_match")
 _FIRST = {"verified": ("mailbox_ok",), "risky": ("accept_all", "parked_domain", "unreachable_domain"),
-          "unknown": ("dns_failed", "dns_not_checked", "smtp_no_connect", "smtp_unknown")}
+          "unknown": ("dns_failed", "dns_not_checked", "smtp_ip_blocked", "smtp_no_connect", "smtp_unknown",
+                      "smtp_not_probed")}
 
 
 def main_reason(reasons, status="", business=True):
@@ -975,6 +983,7 @@ STEP_OF_HARD = {"bad_format": "format", "file_name": "format", "glued_text": "fo
 _BIZ_PASS = {"domain_match", "name_match", "site_name_match", "free_name_match", "named_match"}
 _BIZ_WARN = {"name_partial", "free_name_partial", "other_domain", "no_website", "free_email"}
 _SMTP_TALKED = {"mailbox_ok", "accept_all", "smtp_unknown", "catch_all_unclear", "mailbox_not_found"}
+_SMTP_NO_TALK = {"smtp_no_connect", "smtp_ip_blocked", "smtp_not_probed"}     # step 6 unknown: no answer about the mailbox
 
 
 def steps(reasons, business=True):
@@ -1009,10 +1018,10 @@ def _step_state(s, r, business, hard_later):
         return ("warn" if "parked_domain" in r else "pass" if hard_later or "mx_ok" in r else "warn" if "no_mx" in r
                 else "skip" if "dns_broken" in r else "unknown" if r & {"dns_failed", "unreachable_domain"} else "wait")
     if s == "smtp":
-        return "pass" if r & _SMTP_TALKED else "unknown" if "smtp_no_connect" in r else "off"
+        return "pass" if r & _SMTP_TALKED else "unknown" if r & _SMTP_NO_TALK else "off"
     if s == "mailbox":
         return ("pass" if "mailbox_ok" in r else "warn" if "accept_all" in r
-                else "unknown" if r & {"smtp_unknown", "smtp_no_connect"} else "off")
+                else "unknown" if r & ({"smtp_unknown"} | _SMTP_NO_TALK) else "off")
     if s == "catch_all":
         return ("unknown" if "catch_all_unclear" in r else "pass" if "mailbox_ok" in r else "warn" if "accept_all" in r
                 else "off")

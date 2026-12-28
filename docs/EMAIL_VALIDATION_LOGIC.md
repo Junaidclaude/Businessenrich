@@ -10,9 +10,9 @@ Files read:
 | [engine/email_rules.py](../engine/email_rules.py) | all rules: cleaning, the offline steps, the score, the status, the business match, the step results, the word lists |
 | [engine/email_validate.py](../engine/email_validate.py) | the run: reads the emails, asks DNS, runs the mailbox check (when on), scores, picks the best email, saves |
 | [engine/dns_lookup.py](../engine/dns_lookup.py) | the DNS questions behind steps 4–5 |
-| [engine/email_smtp.py](../engine/email_smtp.py) | our own mailbox check behind steps 6–8 (off until it runs on a server with port 25 open) |
+| [engine/email_smtp.py](../engine/email_smtp.py) | our own mailbox check behind steps 6–8, the per-server circuit breaker and the IP self test |
 | [engine/email_evidence.py](../engine/email_evidence.py) | where the crawler found an email on a page (mailto / text / JSON-LD, contact page, "site by" credit) |
-| [engine/sql/email_check_1.sql](../engine/sql/email_check_1.sql) … [email_check_9.sql](../engine/sql/email_check_9.sql) | the tables, allowed values and views (9 = rules v6) |
+| [engine/sql/email_check_1.sql](../engine/sql/email_check_1.sql) … [email_check_10.sql](../engine/sql/email_check_10.sql) | the tables, allowed values and views (9 = rules v6; 10 = IP status and circuit breaker) |
 
 The website shows the same steps, points and words from [web/lib/emailSteps.ts](../web/lib/emailSteps.ts) and
 [web/lib/emailCheck.ts](../web/lib/emailCheck.ts). A cross-check on 25 December 2026 (20,160 generated cases: step
@@ -54,7 +54,23 @@ Signs used for step results (the same as on the website):
    `email_best` and `email_verify_items`; `email_best.verified_count`; `email_verify_items.smtp_result`; new columns
    at the end of the views `email_check_progress` and `email_check_provider_counts`.
 
-Because `ALGO_VERSION` changed, the next run with `--apply` scores every saved email again.
+Because `ALGO_VERSION` changed, the next run with `--apply` scores every saved email again (done 25 Dec 2026).
+
+**26 Dec 2026: an honest mailbox check from a home IP** (still rules v6, `ALGO_VERSION` 6: no saved result changes;
+a dry run gave 16,701 of 16,701 the same).
+- The home IP is on the **Spamhaus PBL** (DNS answer 127.0.0.11, asked 26 Dec 2026): a list of home / dynamic IPs.
+  Hostinger answers every `RCPT TO` from it with `550 5.7.1 ... blocked using Spamhaus`, for a real and a made-up
+  address alike. Such an answer is about our IP, never about the mailbox.
+- Two new mailbox answers: **blocked** (the server refused our checker: blocklist, reputation, sender / HELO) and
+  **not_probed** (not asked from this IP). Both give status **unknown**, never invalid (step 6).
+- From this machine only **Google** mail servers are asked (`EMAIL_SMTP_PROVIDERS`, default Google; `all` on a
+  server with a clean IP). Every other domain stays unknown "not probed from this IP".
+- A **circuit breaker** per mail server stops asking a server that blocks us, says "try later" or does not answer
+  (step 6). Its state is saved in `email_smtp_hosts` and shown on the admin page.
+- An **IP self test** (at the checker's start and every 6 hours) asks our own domain's mail server about our own
+  address; "blocked" is shown on the admin page as "our IP is blocked".
+- **email_check_10.sql** (run 26 Dec 2026): the table `email_smtp_hosts` and 4 columns on
+  `email_checker_heartbeat` (`ip_status`, `ip_note`, `ip_checked_at`, `smtp_mode`).
 
 ---
 
@@ -77,10 +93,12 @@ Because `ALGO_VERSION` changed, the next run with `--apply` scores every saved e
 4. **Sharing** for all pairs together (`apply_sharing`, step 11): who else has the same address.
 5. **Steps 4–5: DNS** for every domain that has no hard fail and needs asking (section 4.4). Each domain is asked
    once per run.
-6. **Steps 6–8: mailbox** (`smtp_phase`), only with `--level smtp`, `EMAIL_SMTP_CHECK=on`, `EMAIL_CHECK_HELO` and
-   `EMAIL_CHECK_FROM` set, and port 25 open. Only domains whose DNS answer is `ok` (MX records), only emails without a
-   hard fail, and (except with `--all`) only emails without a fresh mailbox answer: answers are kept 30 days,
-   "unknown" and "no connection" only 6 hours.
+6. **Steps 6–8: mailbox** (`smtp_phase`), only with `--level smtp` (chosen-companies jobs from the website; the
+   automatic checks only with `EMAIL_SMTP_BULK=on`), `EMAIL_SMTP_CHECK=on`, and `EMAIL_CHECK_HELO` /
+   `EMAIL_CHECK_FROM` set. Only domains whose DNS answer is `ok` (MX records), only emails without a hard fail, and
+   (except with `--all`) only emails without a fresh mailbox answer: answers are kept 30 days, "unknown", "no
+   connection" and "blocked" only 6 hours, "not probed" never. Domains whose mail server is not of a provider in
+   `EMAIL_SMTP_PROVIDERS` get **not_probed** without a connection; so do servers the circuit breaker paused.
 7. **Score and status** for every pair (`score`, section 4), then the **business match** (`match_for`, section 5).
 8. **Best email per business** (section 6).
 9. **Save.** Only new or changed rows are written, and nothing is written above 390 MB (section 7).
@@ -293,23 +311,53 @@ first MX host (the second one if the first fails), wait for its `220` greeting, 
 (`EMAIL_CHECK_HELO`), `MAIL FROM` with our address (`EMAIL_CHECK_FROM`), then `RCPT TO` for at most 5 addresses of
 the domain, then one made-up address (step 8), then `RSET` and `QUIT`. **No message is sent** (no `DATA`). One
 connection per mail server at a time, at least 3 seconds between connections to the same server, 4 domains at once.
-If the server refuses our `MAIL FROM`, every address of that batch is "unknown".
+If the server refuses our `MAIL FROM` (blocklist / sender text) every address of that batch is "blocked"; a 4xx there
+is "unknown". After the first `RCPT TO` answer that blocks us or says "try later", nothing more is asked on that
+connection: the other addresses get the same answer.
+
+**Which servers are asked** (`smtp_providers`, `probe_allowed` in email_validate.py): only domains whose first MX
+host belongs to a provider in `EMAIL_SMTP_PROVIDERS` (names from `MX_PROVIDERS`; default `Google`; `all` = every
+server). From the home PC Google answered the mailbox question itself (25 Dec 2026: gmail.com 250 for a real and 550
+5.1.1 for a wrong address), while Hostinger refused the IP. Every other domain: **not_probed**, no connection.
+
+**Circuit breaker** (`Breaker` in email_smtp.py), per mail server host:
+
+| What happened | Host becomes | Not asked for |
+|---|---|---|
+| a block answer (greeting, `MAIL FROM` or `RCPT TO`: blocklist, reputation, our IP, sender / HELO refused) | blocked (`ip_blocked`) | 24 hours (`BLOCK_HOURS`) |
+| a 4xx (greylisting, busy, rate limit) | paused (`temp_refused`) | 30 minutes (`TEMP_MINUTES`) |
+| no greeting / timeout / reset, 2 times in a row (`FAILS_TO_OPEN`) | paused (`no_connect`) | 30 minutes, doubled on every new pause, at most 6 hours |
+| a clear answer (250, 550 5.1.1 …) | ok | – |
+
+While a host is blocked or paused its addresses get **not_probed**. The state is kept per checker machine in
+`email_smtp_hosts` (loaded when the email checker starts, saved after every batch and with every heartbeat).
+
+**IP self test** (`self_test`, `ip_self_test`): at the email checker's start, every 6 hours (`IP_TEST_HOURS`) and in
+`--check`: one connection to the mail server of our own sender domain, `RCPT TO` our own sender address (nobody
+else's). 250 → `ok`; a block answer → `blocked` (its words kept, e.g. "blocked using Spamhaus"); no greeting →
+`no_connect`. Saved on `email_checker_heartbeat` (`ip_status`, `ip_note`, `ip_checked_at`, `smtp_mode`).
+`EMAIL_IP_SELF_TEST=off` switches it off.
 
 | Mailbox answer (`smtp_result`) | Step 6 | Points |
 |---|---|---|
 | accepted, catch_all, unknown | ✓ pass | **+10** (`POINTS['smtp']`) |
 | rejected | ✓ pass | – (invalid, step 7) |
-| no_connect (no mail server greeted us: down, or port 25 blocked) | ? unknown (`smtp_no_connect`) | 0 |
+| no_connect (no mail server greeted us: down, or port 25 blocked / unstable) | ? unknown (`smtp_no_connect`) | 0 |
+| blocked (the server refused our checker) | ? unknown (`smtp_ip_blocked`) | 0 |
+| not_probed (not asked from this IP: provider not asked, or the server is paused) | ? unknown (`smtp_not_probed`) | 0 |
 | '' (not tested) | ○ not tested | 0 |
 
 ### Step 7: Mailbox (+50)
 
 **How one `RCPT TO` answer is read** (`_verdict`):
 - `250` / `251` → **accepted**;
-- not a 5xx (`252` "cannot check", any 4xx: greylisting, busy, rate limit) → **unknown**;
+- a 4xx / 5xx whose text refuses OUR checker (`is_block`: Spamhaus, SpamCop, Barracuda, SORBS, "blocked using",
+  "listed", "client host", "your IP", "IP address", reputation, reverse DNS / PTR, dynamic / residential IP, "not
+  authorised to send", sender or HELO refused) → **blocked**;
+- not a 5xx (`252` "cannot check", any other 4xx: greylisting, busy, rate limit) → **unknown**;
 - a 5xx that is a full mailbox (`5.2.2`, "over quota"), a policy code (`5.7.x`) or about the sender → **unknown**;
 - a 5xx with an enhanced code that answers for the mailbox (`NO_MAILBOX`: 5.1.1, 5.1.3, 5.1.6, 5.1.10, 5.2.1, 5.4.1)
-  → **rejected**, unless the text speaks of a blocklist or our IP (then unknown);
+  → **rejected** (a blocklist or our IP in the text was already "blocked" above);
 - a 5xx without such a code whose text says "user unknown" (and nothing about blocks, policy, sender, SPF …) →
   **rejected**;
 - anything else → **unknown**. When in doubt the answer is unknown: a wrong "invalid" costs a real customer.
@@ -322,6 +370,8 @@ An address **accepted** by a domain that also accepted the made-up address becom
 | catch_all (accepted by a server that says yes to every address) | `accept_all` | ! warning | **+10** (`ACCEPT_ALL_POINTS`) | **risky** |
 | unknown | `smtp_unknown` | ? unknown | 0 | **unknown**, asked again after 6 hours |
 | no_connect | `smtp_no_connect` | ? unknown | 0 | **unknown**, asked again after 6 hours |
+| blocked | `smtp_ip_blocked` | ? unknown | 0 | **unknown**, never invalid; the server is not asked for 24 hours |
+| not_probed | `smtp_not_probed` | ? unknown | 0 | **unknown**, never invalid; decided again on every check |
 | rejected | `mailbox_not_found` | ✕ fail | – | **invalid, score 0** |
 | an email to it bounced hard (`email_events`) | `hard_bounce` | ✕ fail | – | **invalid, score 0**, and do not contact |
 | '' (not tested) | `mailbox_not_checked` | ○ not tested | 0 | **unverified** |
@@ -589,6 +639,7 @@ Then `apply_sharing` over all pairs (step 11), DNS (steps 4–5), the mailbox ch
      (else `catch_all_unclear`) → **verified**;
    - catch_all → +10, +10 (`accept_all`) → **risky**;
    - unknown → +10 (`smtp_unknown`) → **unknown**; no_connect → +0 (`smtp_no_connect`) → **unknown**;
+     blocked → +0 (`smtp_ip_blocked`) → **unknown**; not_probed → +0 (`smtp_not_probed`) → **unknown**;
    - not tested → `mailbox_not_checked` → **unverified**.
 8. `fixed_format` (the cleaning changed something) is added last, 0 points.
 
@@ -599,7 +650,7 @@ Then `apply_sharing` over all pairs (step 11), DNS (steps 4–5), the mailbox ch
 | **verified** | the mail server accepted the mailbox | 80–100: 100 every test passed; 90 made-up address unclear; 95 near-miss domain or no MX |
 | **unverified** | DNS ok (or only an A address), the mailbox not tested | 20–30: 30; 25 near-miss domain or no MX; 20 both |
 | **risky** | accept-all server (40–50), parked or unreachable domain (10–15) | 10–50 |
-| **unknown** | DNS not asked yet or no answer (10–15); the mail server gave no clear answer (35–40) or none was reached (20–30) | 10–40 |
+| **unknown** | DNS not asked yet or no answer (10–15); the mail server gave no clear answer (35–40), none was reached, it refused our checker's IP, or it was not asked from this IP (20–30) | 10–40 |
 | **invalid** | a hard fail (steps 1–5, 7, a hard bounce) | 0 |
 | **suppressed** | do not contact: no-reply address, unsubscribed, complaint, do-not-contact list | 0 |
 
@@ -618,7 +669,10 @@ An unknown email's score is **provisional**: it changes when the missing answer 
 | near-miss own domain | −25 business match | `NEAR_PENALTY` |
 | near-miss guard: shortest name compared | 5 letters | `NEAR_MIN_NAME` |
 | a DNS or mailbox answer is used for | 30 days | `FRESH_DAYS` (email_validate.py) |
-| mailbox answer unknown / no_connect asked again after | 6 hours | `SMTP_RETRY_HOURS` |
+| mailbox answer unknown / no_connect / blocked asked again after | 6 hours | `SMTP_RETRY_HOURS` |
+| mail servers asked from this machine | Google (`all` on a clean server) | `EMAIL_SMTP_PROVIDERS`, `DEFAULT_PROVIDERS` |
+| circuit breaker: blocked / try later / no answer | 24 hours / 30 minutes / 30 minutes after 2 in a row, doubled, at most 6 hours | `Breaker` in email_smtp.py |
+| IP self test | at start and every 6 hours | `IP_TEST_HOURS` |
 | a no-answer domain asked again after | 12 hours | `NO_ANSWER_RETRY_HOURS` |
 | unreachable domain | no answer on 5 runs over 14+ days, then asked every 30 days | `UNREACHABLE_RUNS`, `UNREACHABLE_DAYS` |
 | old domains looked up again per `--auto` run | at most 1,500 | `AUTO_REFRESH_MAX` |
@@ -671,6 +725,8 @@ Each business gets one best email (`best`, saved in `email_best`). Order:
 | `email_evidence` (email_check_3_2.sql) | business + email | best page URL, method (mailto / text / jsonld), page type (contact / about / footer / other), every method and page type, number of pages, only-in-footer, credit, 120 characters of context, first / last seen |
 | `email_verify_jobs`, `email_verify_items` (email_check_2.sql) | job / typed email | typed and uploaded checks; item statuses: pending + the statuses above; `match_score`, `business_match`, `smtp_result` (email_check_9.sql) |
 | `email_check_runs` | run | progress and counts (statuses, business match, step tally), shown live on the website |
+| `email_checker_heartbeat` (email_check_2.sql, email_check_10.sql) | checker machine | last beat, state, message; `ip_status` (ok / blocked / unknown / no_connect / off), `ip_note` (the server's words), `ip_checked_at`, `smtp_mode` |
+| `email_smtp_hosts` (email_check_10.sql) | checker machine + mail server host | circuit breaker: state (ok / paused / blocked), reason (no_connect / temp_refused / ip_blocked), failures, pauses, last code and words, paused until; about OUR IP, never about a mailbox; admins read |
 | `email_events` (email_check_5.sql, email_check_7.sql) | event | address, event (sent / hard_bounce / soft_bounce / complaint / unsubscribed / do_not_contact), when, note; add-only (a trigger refuses changes); admins read |
 | `email_check_progress` (view) | – | totals per status and per business; business match counts (`match_high` … `businesses_match_low`, invalid and do-not-contact left out); the old columns stay in front |
 | `email_check_provider_counts`, `email_check_reason_counts` (views) | provider / reason | for the admin page (`verified`, `unverified` per provider since email_check_9.sql) |
@@ -718,15 +774,23 @@ Example 14: the name fits, but a parked domain makes the email risky. The two nu
 - **Companies**: the filters "Email check" and "Business match"; the Email column's hover shows status, score and
   match; the company page shows both for every email.
 - **CSV**: the Companies export adds `business_match`, `match_score`; a verified list adds `mailbox_check`
-  (accepted / rejected / catch_all / unknown / no_connect / not tested), `business_match`, `match_score`.
+  (accepted / rejected / catch_all / unknown / no_connect / blocked / not_probed / not tested), `business_match`,
+  `match_score`.
+- **Admin › Email verifier, top of the page**: what the mailbox check does on the checker's machine (`smtp_mode`),
+  the IP self test with the server's own words, the paused / blocked mail servers, and, when the self test says
+  blocked, "Our checker's IP is blocked by mail servers … not about any mailbox".
 
 ---
 
 ## 10. Unclear or open points
 
-1. **The mailbox check does not run on this PC.** Port 25 is blocked on the home network and by the VPN, and there is
-   no checker domain yet for `EMAIL_CHECK_HELO` / `EMAIL_CHECK_FROM`. Until it runs on a server with port 25 open, no
-   email can be verified: every email whose DNS is fine is unverified (score at most 30).
+1. **From the home PC the mailbox check is only trustworthy for Google-hosted domains.** The home IP is on the
+   Spamhaus PBL, so most other mail servers refuse it (Hostinger: `550 5.7.1 ... blocked using Spamhaus`); their
+   emails stay unknown "not probed from this IP". Port 25 from this PC is also unstable (on 25 and 26 Dec 2026 the
+   Gmail and Hostinger greetings each timed out at some times and arrived at others; why: not clear). Proton VPN
+   resets every port-25 connection. The checker identity is your own domain and a real mailbox on it. Real
+   checks for all domains need a server with a clean IP, outgoing port 25 and reverse DNS (engine/deploy/README.md).
+   Google Workspace domains (MX `aspmx.l.google.com`) were not tested live from this IP; only gmail.com was.
 2. **Domains with only an A address are never asked** by the mailbox check (`smtp_phase` takes only `ok` domains), so
    they stay unverified (25) even when the check is on, although RFC 5321 allows mail to the A address.
 3. **Foursquare, RenderSEO and plain `overture` labels give 0 points**, but they count as the Overture family for

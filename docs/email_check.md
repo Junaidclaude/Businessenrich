@@ -25,7 +25,7 @@ Every email gets **two numbers**:
 | 8 a made-up address on the same domain was refused (so the yes means something) | 10 |
 
 DNS alone gives at most **30**, so an email is never called verified without a mailbox test.
-Steps 6-8 need our own mailbox check, which is **off** until it runs on a server with port 25 open (below).
+Steps 6-8 need our own mailbox check. From the home PC it asks only Google mail servers (below).
 
 Flags, shown with **0 points**: role address (info@, sales@), free mail (gmail...), looks random (xk7qz9@).
 
@@ -36,7 +36,7 @@ Flags, shown with **0 points**: role address (info@, sales@), free mail (gmail..
 | **verified** | the domain's mail server accepted this exact mailbox | 80-100 |
 | **unverified** | format, domain and mail server are fine, but the mailbox was **not tested**: it may not exist | up to 30 |
 | **risky** | the server says yes to every address (accept-all), or the domain is parked / for sale, or it gave no DNS answer on 5 runs over 14+ days | |
-| **unknown** | no clear answer yet: DNS timeout / server failure, or the mail server gave no clear answer or could not be reached. Asked again later. The score is **provisional** | |
+| **unknown** | no clear answer yet: DNS timeout / server failure, the mail server gave no clear answer or could not be reached, it refused our checker's IP, or it was not asked from this IP ("not probed"). Asked again later, never invalid. The score is **provisional** | |
 | **invalid** | do not use: not an email, a file name, glued text, a typo in the domain (a fix is suggested, the email is never changed), a throw-away / template / known third-party address, a domain that does not exist or takes no mail, the mail server said the mailbox does not exist, or an email to it bounced hard | 0 |
 | **suppressed** = **Do not contact** | a no-reply address, unsubscribed, a spam complaint, or on the do-not-contact list (`email_events`): never email it, whatever the checks say | 0 |
 
@@ -80,17 +80,28 @@ business match, then the higher score, then the main email.
 
 - **Own SMTP + accept-all check** (`engine/email_smtp.py`): the only mailbox test. It asks the domain's mail server
   "would you take mail for this address?" and stops there: no email is sent. One made-up address per domain shows
-  servers that say yes to everything. **OFF by default**: it needs outgoing port 25 and an honest identity on a domain
-  you own: `EMAIL_SMTP_CHECK=on` + `EMAIL_CHECK_HELO` / `EMAIL_CHECK_FROM` in `engine/.env`, then
-  `python engine/email_validate.py --apply --level smtp`. Home networks and VPNs often block port 25
-  (`python engine/email_validate.py --check` tests it). With it on, what you verify on the website (an email, a list,
-  chosen companies) is asked; the automatic 5-minute check and full checks ask too only with `EMAIL_SMTP_BULK=on`
-  (for a server, not a home connection).
+  servers that say yes to everything. Switched on with `EMAIL_SMTP_CHECK=on` and an honest identity on a domain you
+  own (`EMAIL_CHECK_HELO` / `EMAIL_CHECK_FROM` in `engine/.env`; set to your own domain and a real mailbox).
+  What you verify on the website (an email, a list, chosen companies) is asked; the automatic 5-minute check and full
+  checks ask too only with `EMAIL_SMTP_BULK=on` (for a server, not a home connection).
+- **From the home PC only Google is asked** (`EMAIL_SMTP_PROVIDERS`, default `Google`). The home IP is on the
+  Spamhaus PBL (a list of home IPs), so other servers refuse it (Hostinger: `550 5.7.1 ... blocked using Spamhaus`).
+  Their emails stay **unknown: not probed from this IP**, never invalid. On a server with a clean IP and reverse DNS
+  set `EMAIL_SMTP_PROVIDERS=all` (engine/deploy/README.md).
+- **Circuit breaker** per mail server: one that blocks us is not asked for 24 hours; one that says "try later" for
+  30 minutes; one that does not answer twice in a row for 30 minutes (doubled each time, at most 6 hours).
+- **IP self test**: at the checker's start and every 6 hours it asks our own mail server about our own address. The
+  admin page shows the answer; "blocked" there means **our IP is blocked**: it never says anything about a mailbox.
+  `python engine/email_validate.py --check` runs it too.
 - Answers: accepted = verified | accepted by an accept-all server = risky | rejected (a clear "no such mailbox":
-  5.1.1, 5.1.10, 5.4.1 ...) = invalid | a policy block (5.7.x), a full mailbox (5.2.2), no clear answer or no
-  connection = unknown, asked again after 6 hours. Other answers are kept 30 days.
-- **Bounces and do-not-contact**: `python engine/email_event.py add EMAIL hard_bounce|do_not_contact [--apply]`
-  or `import FILE.csv` (columns email,event[,note][,event_at]). The next email check applies them.
+  5.1.1, 5.1.10, 5.4.1 ...) = invalid | our checker blocked, not probed, a policy code (5.7.x), a full mailbox
+  (5.2.2), no clear answer or no connection = unknown (asked again after 6 hours; "not probed" on every check).
+  Other answers are kept 30 days.
+- **Bounces and do-not-contact** (`email_events`, add-only): `python engine/email_event.py add EMAIL EVENT [--apply]`
+  or `import FILE.csv` (columns email,event[,note][,event_at]). hard_bounce = invalid + do not contact;
+  unsubscribed / complaint / do_not_contact = suppressed (do not contact); soft_bounce and sent change nothing. It
+  counts for the address on every business; the next email check applies it. There is no website form on purpose:
+  the website only reads this table.
 
 ## Rules worth knowing
 
@@ -121,5 +132,8 @@ business match, then the higher score, then the main email.
 | `email_evidence` | one row per business + email found by the crawler: best page URL, page type, how (mailto / text / JSON-LD), every way and page type, pages seen, footer / designer-credit flags, first and last seen |
 | `email_verify_items` | typed / pasted / uploaded emails checked from Admin > Email verifier (with business match and mailbox answer) |
 | `email_events` | one row per event of an address: sent, hard_bounce, soft_bounce, complaint, unsubscribed, do_not_contact. Add-only |
+| `email_checker_heartbeat` | one row per checker machine: online, what it does, and its IP self test (`ip_status`, `ip_note`) |
+| `email_smtp_hosts` | one row per checker machine + mail server: the circuit breaker (ok / paused / blocked, why, until when) |
 
-SQL: `engine/sql/email_check_1.sql` ... `email_check_9.sql` (9 = rules v6: the new statuses and match columns).
+SQL: `engine/sql/email_check_1.sql` ... `email_check_10.sql` (9 = rules v6: the new statuses and match columns;
+10 = IP status and circuit breaker).

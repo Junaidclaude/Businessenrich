@@ -2,6 +2,7 @@
 Tests for email_rules.py and email_smtp.py (no internet, no database):  python email_rules_test.py
 The SMTP test talks to a FAKE mail server on this PC (127.0.0.1), never to a real one.
 """
+import datetime as dt
 import socketserver
 import threading
 import time
@@ -197,6 +198,8 @@ check("accepted, made-up-address test unclear = verified 90", (box("accepted"), 
 check("accept-all server = risky 50", box("catch_all"), ("risky", 50, "accept_all"))
 check("server answered, no clear yes or no = unknown 40", box("unknown"), ("unknown", 40, "smtp_unknown"))
 check("no mail server reached = unknown 30", box("no_connect"), ("unknown", 30, "smtp_no_connect"))
+check("our IP blocked by the server = unknown 30, never invalid", box("blocked"), ("unknown", 30, "smtp_ip_blocked"))
+check("not probed from this IP = unknown 30, never invalid", box("not_probed"), ("unknown", 30, "smtp_not_probed"))
 check("mail server said no = invalid 0", box("rejected"), ("invalid", 0, "mailbox_not_found"))
 check("not tested = unverified 30", box(""), ("unverified", 30, "mailbox_not_checked"))
 check("random-looking but accepted = verified (random is only a flag)", box("accepted", NORMAL, "xkcdqwrtzp@gmail.com")[:2], ("verified", 100))
@@ -290,6 +293,8 @@ for what, dns, smtp, want in (
         ("accept-all server", OK_DNS, "catch_all", ("pass", "warn", "warn")),
         ("no clear answer", OK_DNS, "unknown", ("pass", "unknown", "off")),
         ("no mail server reached", OK_DNS, "no_connect", ("unknown", "unknown", "off")),
+        ("our IP blocked", OK_DNS, "blocked", ("unknown", "unknown", "off")),
+        ("not probed from this IP", OK_DNS, "not_probed", ("unknown", "unknown", "off")),
         ("mailbox does not exist", OK_DNS, "rejected", ("pass", "fail", "skip")),
         ("not tested", OK_DNS, "", ("off", "off", "off"))):
     s = st("jane@shop.com.au", dns=dns, smtp=smtp, business=False)
@@ -500,11 +505,16 @@ for code, msg, want in (
         (550, "Requested action not taken: mailbox unavailable", "rejected"),                         # no code
         (550, "5.5.0 Requested action not taken: mailbox unavailable", "rejected"),                   # Outlook.com
         (550, "5.7.1 <x@y.com>: Recipient address rejected: Access denied", "unknown"),               # policy
-        (554, "5.7.1 Service unavailable; Client host [1.2.3.4] blocked using zen.spamhaus.org", "unknown"),
-        (550, "5.7.1 <verify@me.com>: Sender address rejected: not owned by user", "unknown"),
-        (550, "<verify@me.com>: Sender address rejected: Domain not found", "unknown"),
-        (550, "5.1.0 <verify@me.com>: Sender address rejected: User unknown", "unknown"),
-        (550, "5.1.1 Client host 1.2.3.4 is on our block list", "unknown"),
+        (554, "5.7.1 Service unavailable; Client host [1.2.3.4] blocked using zen.spamhaus.org", "blocked"),
+        (550, "5.7.1 Service unavailable; client [192.0.2.10] blocked using Spamhaus. For removal please use "
+              "https://check.spamhaus.org/", "blocked"),                                              # Hostinger, 2026-12-26
+        (421, "4.7.0 [1.2.3.4] Our system has detected an unusual rate of unsolicited mail originating from your IP "
+              "address.", "blocked"),                                                                 # Gmail reputation
+        (550, "5.7.1 <verify@me.com>: Sender address rejected: not owned by user", "blocked"),
+        (550, "<verify@me.com>: Sender address rejected: Domain not found", "blocked"),
+        (550, "5.1.0 <verify@me.com>: Sender address rejected: User unknown", "blocked"),
+        (550, "5.1.1 Client host 1.2.3.4 is on our block list", "blocked"),
+        (550, "5.1.1 <x@y.com>: Recipient address rejected: User unknown in virtual mailbox table", "rejected"),
         (552, "5.2.2 The email account that you tried to reach is over quota.", "unknown"),           # full
         (452, "4.2.2 The email account that you tried to reach is over quota.", "unknown"),
         (450, "4.2.0 <x@y.com>: Recipient address rejected: Greylisted, try again later", "unknown"),
@@ -518,6 +528,162 @@ class Silent(socketserver.StreamRequestHandler):      # takes the connection, ne
     def handle(self):
         time.sleep(3)
 
+
+print("circuit breaker: a server that blocks us, a silent server, a busy server")
+
+
+class BlockSMTP(FakeSMTP):                            # greets, then refuses our IP at RCPT (like Hostinger for a PBL IP)
+    asked = 0
+
+    def handle(self):
+        self.wfile.write(b"220 fake ESMTP\r\n")
+        for line in self.rfile:
+            up = line.decode().strip().upper()
+            if up.startswith("EHLO"):
+                self.wfile.write(b"250-fake\r\n250 OK\r\n")
+            elif up.startswith(("MAIL", "RSET")):
+                self.wfile.write(b"250 2.1.0 Ok\r\n")
+            elif up.startswith("RCPT"):
+                BlockSMTP.asked += 1
+                self.wfile.write(b"550 5.7.1 Service unavailable; client [192.0.2.7] blocked using Spamhaus.\r\n")
+            elif up.startswith("QUIT"):
+                self.wfile.write(b"221 bye\r\n")
+                return
+
+
+class BusySMTP(FakeSMTP):                             # "try later" at RCPT (greylisting)
+    def handle(self):
+        self.wfile.write(b"220 fake ESMTP\r\n")
+        for line in self.rfile:
+            up = line.decode().strip().upper()
+            if up.startswith("EHLO"):
+                self.wfile.write(b"250 OK\r\n")
+            elif up.startswith(("MAIL", "RSET")):
+                self.wfile.write(b"250 OK\r\n")
+            elif up.startswith("RCPT"):
+                self.wfile.write(b"450 4.2.0 Greylisted, try again later\r\n")
+            elif up.startswith("QUIT"):
+                self.wfile.write(b"221 bye\r\n")
+                return
+
+
+def serve_on(handler):
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, srv.server_address[1]
+
+
+srv, port = serve_on(BlockSMTP)
+br = S.Breaker()
+ems = ["a@test.example", "b@test.example", "c@test.example"]
+res, catch, note = S.probe_domain(["127.0.0.1"], ems, "check.local", "verify@check.local", port=port, timeout=5, breaker=br)
+check("blocked at RCPT: every address 'blocked' (never rejected)", (set(res.values()), catch), ({"blocked"}, None))
+check("blocked: only ONE question asked on that connection", BlockSMTP.asked, 1)
+check("blocked: host is 'blocked' in the breaker", (br.hosts["127.0.0.1"]["state"], br.allow("127.0.0.1")), ("blocked", False))
+res, _, note = S.probe_domain(["127.0.0.1"], ems[:1], "check.local", "verify@check.local", port=port, timeout=5, breaker=br)
+check("blocked host is not asked again: not_probed, no connection", (res, BlockSMTP.asked), ({"a@test.example": "not_probed"}, 1))
+st_, host_, words_ = S.self_test(["127.0.0.1"], "check.local", "verify@check.local", port=port, timeout=5)
+check("IP self test against a blocking server = blocked, with its words", (st_, "Spamhaus" in words_), ("blocked", True))
+srv.shutdown()
+srv, port = serve_on(FakeSMTP)
+FakeSMTP.catch_all = False
+KNOWN.add("verify@check.local")
+check("IP self test against a server that knows our address = ok",
+      S.self_test(["127.0.0.1"], "check.local", "verify@check.local", port=port, timeout=5)[0], "ok")
+srv.shutdown()
+srv, port = serve_on(Silent)
+br = S.Breaker()
+r1 = S.probe_domain(["127.0.0.1"], ems[:1], "check.local", "verify@check.local", port=port, timeout=1, breaker=br)[0]
+check("silent server, 1st time: no_connect, host still allowed", (r1["a@test.example"], br.allow("127.0.0.1")), ("no_connect", True))
+r2 = S.probe_domain(["127.0.0.1"], ems[:1], "check.local", "verify@check.local", port=port, timeout=1, breaker=br)[0]
+check("silent server, 2nd time in a row: host paused", (r2["a@test.example"], br.hosts["127.0.0.1"]["state"], br.allow("127.0.0.1")),
+      ("no_connect", "paused", False))
+srv.shutdown()
+srv, port = serve_on(BusySMTP)
+br = S.Breaker()
+res = S.probe_domain(["127.0.0.1"], ems[:2], "check.local", "verify@check.local", port=port, timeout=5, breaker=br)[0]
+check("greylisting (4xx): unknown, host paused for a while", (set(res.values()), br.hosts["127.0.0.1"]["reason"]), ({"unknown"}, "temp_refused"))
+srv.shutdown()
+br = S.Breaker()
+br.blocked("mx.example", 550, "blocked")
+br.hosts["mx.example"]["until"] = S._now() - dt.timedelta(minutes=1)
+check("a pause ends by itself", br.allow("mx.example"), True)
+br.ok("mx.example")
+check("a clear answer closes the breaker", (br.hosts["mx.example"]["state"], br.hosts["mx.example"]["fails"]), ("ok", 0))
+
+print("which mail servers this machine asks (EMAIL_SMTP_PROVIDERS)")
+import email_validate as V  # noqa: E402
+check("default: Google only", V.smtp_providers({}), {"google"})
+check("gmail.com's server is asked", V.probe_allowed(["gmail-smtp-in.l.google.com"], {"google"}), True)
+check("Google Workspace server is asked", V.probe_allowed(["aspmx.l.google.com", "alt1.aspmx.l.google.com"], {"google"}), True)
+check("Hostinger server is not asked from here", V.probe_allowed(["mx1.hostinger.com"], {"google"}), False)
+check("'all' asks every server (a VPS)", V.probe_allowed(["mx1.hostinger.com"], V.smtp_providers({"EMAIL_SMTP_PROVIDERS": "all"})), True)
+check("not_probed is never kept: decided again every time", V.smtp_fresh("not_probed", V.now()), False)
+check("blocked is asked again after 6 hours", (V.smtp_fresh("blocked", V.now()),
+                                               V.smtp_fresh("blocked", V.now() - dt.timedelta(hours=7))), (True, False))
+cache = {"g.example": {"status": "ok", "mx": ["aspmx.l.google.com"]}, "h.example": {"status": "ok", "mx": ["mx1.hostinger.com"]}}
+br_before = dict(V.BREAKER.hosts)
+V.save_cache = lambda c: None                       # never touch the real DNS cache file in a test
+V.BREAKER.blocked("aspmx.l.google.com", 550, "test")      # no network in this test: the Google host is 'blocked'
+out = V.smtp_probe({"g.example": {"x@g.example"}, "h.example": {"y@h.example"}}, cache,
+                   ("check.local", "verify@check.local", 25, {"google"}), V.NoRun(), quiet=True)
+V.BREAKER.hosts.clear(); V.BREAKER.hosts.update(br_before)
+check("smtp_probe: Hostinger domain not_probed, Google domain paused = not_probed (no connection made)",
+      {k: v[0] for k, v in out.items()}, {"x@g.example": "not_probed", "y@h.example": "not_probed"})
+
+print("relay: the SMTP talk on another host (EMAIL_SMTP_RELAY); here a local process stands in for SSH")
+import json as _json, subprocess as _sp, sys as _sys  # noqa: E401,E402
+_real_call = S._relay_call
+
+
+def _local_relay(req, timeout):                      # the same file with --relay, JSON in / out, like over SSH
+    p = _sp.run([_sys.executable, S.__file__, "--relay"], input=_json.dumps(req), stdout=_sp.PIPE, stderr=_sp.PIPE,
+                universal_newlines=True, timeout=timeout)
+    if p.returncode:
+        raise OSError(p.stderr[-300:])
+    return _json.loads(p.stdout)
+
+
+S.RELAY, S._relay_call = "test@relay.example", _local_relay
+srv, port = serve_on(BlockSMTP)
+BlockSMTP.asked = 0
+br, det = S.Breaker(), {}
+res, catch, note = S.probe_domain(["127.0.0.1"], ems, "relay.example", "verify@check.local", port=port, timeout=5,
+                                  detail=det, breaker=br)
+check("relay: blocked server -> every address 'blocked', one question", (set(res.values()), BlockSMTP.asked), ({"blocked"}, 1))
+check("relay: the block reaches OUR breaker (host blocked here)", (br.hosts["127.0.0.1"]["state"], br.allow("127.0.0.1")), ("blocked", False))
+check("relay: the server's own words come back", "Spamhaus" in det.get("a@test.example", ""), True)
+res, _, _ = S.probe_domain(["127.0.0.1"], ems[:1], "relay.example", "verify@check.local", port=port, timeout=5, breaker=br)
+check("relay: a blocked host is not sent to the relay again", (res, BlockSMTP.asked), ({"a@test.example": "not_probed"}, 1))
+srv.shutdown()
+srv, port = serve_on(FakeSMTP)
+FakeSMTP.catch_all = False
+KNOWN.add("a@test.example")
+br = S.Breaker()
+res, catch, _ = S.probe_domain(["127.0.0.1"], ["a@test.example", "zz@test.example"], "relay.example", "verify@check.local",
+                               port=port, timeout=5, breaker=br)
+check("relay: accepted / rejected / not catch-all as on this machine", (res, catch, br.hosts["127.0.0.1"]["state"]),
+      ({"a@test.example": "accepted", "zz@test.example": "rejected"}, False, "ok"))
+check("relay: IP self test runs there too", S.self_test(["127.0.0.1"], "relay.example", "verify@check.local", port=port, timeout=5)[0], "ok")
+srv.shutdown()
+
+
+def _broken(req, timeout):
+    raise OSError("relay relay.example: Permission denied (publickey)")
+
+
+S._relay_call = _broken
+res, _, note = S.probe_domain(["127.0.0.1"], ["a@test.example"], "relay.example", "verify@check.local", breaker=S.Breaker())
+check("relay down: not_probed (never invalid), the reason kept", (res, "Permission denied" in note), ({"a@test.example": "not_probed"}, True))
+check("relay down: self test says so", S.self_test(["127.0.0.1"], "relay.example", "verify@check.local")[0], "no_connect")
+S.RELAY, S._relay_call = "", _real_call
+env_r = {"EMAIL_SMTP_CHECK": "on", "EMAIL_CHECK_HELO": "yourdomain.example", "EMAIL_CHECK_FROM": "you@yourdomain.example",
+         "EMAIL_SMTP_RELAY": "user@relay-host.example.net"}
+check("relay in .env: HELO = the relay host's own name, every provider asked",
+      V.smtp_ready(env_r), ("relay-host.example.net", "you@yourdomain.example", 25, {"all"}))
+check("relay host with a port", (V.smtp_relay({"EMAIL_SMTP_RELAY": "u@h.example:2200"}), S.RELAY), ("h.example", "u@h.example:2200"))
+check("no relay: this machine itself, Google only", (V.smtp_relay({}), V.smtp_providers({})), ("", {"google"}))
+S.RELAY = ""
 
 for handler, want in ((FakeSMTP, True), (Silent, False)):
     srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler)
