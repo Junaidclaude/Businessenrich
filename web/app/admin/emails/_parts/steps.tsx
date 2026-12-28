@@ -133,7 +133,7 @@ export function Stepper({ run, compact = false }: { run: RunLike; compact?: bool
       if (st === "done") return run.domains_total ? `${n(run.domains_total)} domains` : "recent answers kept";
       return "";
     }
-    if (key === "mailbox") return st === "off" ? "off · port 25" : "";
+    if (key === "mailbox") return st === "off" ? "not run" : "";
     if (key === "score") {
       if (st === "now") return run.pairs_total ? `${n(run.pairs_done)} / ${n(run.pairs_total)}` : "";
       if (st === "done") return run.pairs_total ? `${n(run.pairs_total)} scored` : "";

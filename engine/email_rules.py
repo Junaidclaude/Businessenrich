@@ -28,7 +28,11 @@ Status (decided by the tests, not by a score band):
                unclear -10, near-miss domain -5, no MX record -5)
    unverified  format, domain and mail server are fine, the mailbox was not tested (score 20-30)
    risky       the mail server says yes to every address (accept-all), a parked / for-sale domain, or a domain that
-               gave no DNS answer on 5 runs over 14+ days (unreachable_domain)
+               gave no DNS answer on 5 runs over 14+ days (unreachable_domain). An accept-all email gets one of 3
+               levels (catch_all_level): likely good +15 (published on its own website / contact page / JSON-LD, seen
+               by 2+ sources, a person's name from that site, or a role address), likely bad -10 (a near-miss domain,
+               or random-looking and not published), unsure 0 (nothing either way). Still risky: no SMTP test can
+               tell a real mailbox from a made-up one there; only a bounce can.
    unknown     no clear answer yet: DNS gave none (timeout, server failure), the mail server gave none or could not
                be reached, the mail server refused OUR checker (its IP on a blocklist: smtp_ip_blocked), or we did
                not ask it from this IP (smtp_not_probed); asked again later. Never invalid.
@@ -60,6 +64,7 @@ POINTS = {"format": 5, "spelling": 5, "blocklist": 5, "domain": 5, "mail_server"
           "catch_all": 10}                    # what each test proves (the website shows the same table)
 NO_MX_POINTS = 5                              # only an A / AAAA address: mail may still arrive (RFC 5321 5.1)
 ACCEPT_ALL_POINTS = 10                        # "accepted" by a server that says yes to every address: proves little
+CATCH_ALL_LEVELS = {"catch_all_likely_good": 15, "catch_all_unsure": 0, "catch_all_likely_bad": -10}   # on top of it
 STATUSES = ("verified", "unverified", "risky", "unknown", "invalid", "suppressed")
 OLD_STATUSES = ("likely_good", "deliverable_unverified", "valid")   # rules v1-v5, still in old verify-job results
 MATCH_START, MATCH_HIGH, MATCH_MEDIUM = 55, 70, 50   # business_match: high 70+, medium 50-69, low below
@@ -792,6 +797,20 @@ def match_for(f, status, business=True):
     return (0, "", []) if status in ("invalid", "suppressed") else match(f, business)
 
 
+def catch_all_level(f):
+    """an accept-all server says yes to every address, so only other signs tell whether THIS mailbox is real:
+    catch_all_likely_good | catch_all_unsure | catch_all_likely_bad (see the module text)"""
+    if f.near:
+        return "catch_all_likely_bad"            # one letter off its own website / a big provider: probably a typo
+    if f.on_own_site or f.contact_page or f.structured or len(f.families) >= 2 or f.person:
+        return "catch_all_likely_good"           # the owner published it, or it carries a person's name from the site
+    if f.random:
+        return "catch_all_likely_bad"            # xk7qz9@ and nobody published it
+    if f.kind == "role":
+        return "catch_all_likely_good"           # info@ / sales@ on a business domain nearly always exist
+    return "catch_all_unsure"
+
+
 def score(f, dns=None, smtp="", business=True, published=True, events=()):
     """(status, score, reasons), rules v6 (see the module text): score = how sure we are that the MAILBOX exists.
     dns = {'status': ok | no_mx | null_mx | nxdomain | no_mail | parked | unreachable | error | servfail,
@@ -842,7 +861,8 @@ def score(f, dns=None, smtp="", business=True, published=True, events=()):
             why.append("catch_all_unclear")
         status = "verified"
     elif smtp == "catch_all":
-        pts += ACCEPT_ALL_POINTS; why.append("accept_all"); status = "risky"
+        level = catch_all_level(f)
+        pts = max(0, pts + ACCEPT_ALL_POINTS + CATCH_ALL_LEVELS[level]); why += ["accept_all", level]; status = "risky"
     elif smtp in SMTP_UNKNOWN:
         why.append(SMTP_UNKNOWN[smtp]); status = "unknown"   # no answer about the mailbox: never invalid
     else:
@@ -908,6 +928,9 @@ REASON_TEXT = {
     "unreachable_domain": "domain gave no DNS answer on 5 runs in a row over 14+ days: risky (never invalid), asked again every 30 days",
     "mailbox_ok": "the mail server accepted this mailbox (our own check, no email sent)",
     "accept_all": "mail server says yes to every address: the mailbox cannot be confirmed",
+    "catch_all_likely_good": "accept-all server, likely real: published by the business, a person's name or a role address",
+    "catch_all_unsure": "accept-all server, unsure: no sign either way",
+    "catch_all_likely_bad": "accept-all server, likely not real: random-looking or a typo-like domain",
     "catch_all_unclear": "mailbox accepted; the test with a made-up address gave no clear answer",
     "smtp_unknown": "mail server gave no clear answer (busy, greylisting or blocked us): asked again later",
     "smtp_no_connect": "mail server did not answer: try again later",
@@ -942,7 +965,8 @@ _NEUTRAL = ("free_email", "no_website", "random_looking", "role")     # shown, b
 _GOOD = ("mailbox_ok", "domain_match", "name_match", "site_name_match", "free_name_match", "named_match",
          "all_sources_agree", "official_listing", "sources_agree", "contact_page", "found_on_website", "name_partial",
          "free_name_partial", "person_match", "two_sources", "structured_data", "facebook_page", "branch_match")
-_FIRST = {"verified": ("mailbox_ok",), "risky": ("accept_all", "parked_domain", "unreachable_domain"),
+_FIRST = {"verified": ("mailbox_ok",), "risky": ("catch_all_likely_bad", "catch_all_unsure", "catch_all_likely_good",
+                                                  "accept_all", "parked_domain", "unreachable_domain"),
           "unknown": ("dns_failed", "dns_not_checked", "smtp_ip_blocked", "smtp_no_connect", "smtp_unknown",
                       "smtp_not_probed")}
 

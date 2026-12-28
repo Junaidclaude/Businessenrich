@@ -195,7 +195,25 @@ def box(smtp, dns=OK_DNS, raw="jane@shop.com.au"):
 check("accepted + a made-up address refused = verified 100", box("accepted", NORMAL), ("verified", 100, "mailbox_ok"))
 check("accepted, made-up-address test unclear = verified 90", (box("accepted"), "catch_all_unclear" in alone("jane@shop.com.au", smtp="accepted")[2]),
       (("verified", 90, "mailbox_ok"), True))
-check("accept-all server = risky 50", box("catch_all"), ("risky", 50, "accept_all"))
+check("accept-all server, no sign either way = risky 50, unsure", box("catch_all"), ("risky", 50, "catch_all_unsure"))
+
+
+def lvl(raw, site="shop.com.au", sources=(), people=()):
+    s = R.score(R.analyse(raw, site, "Shop", (), list(people), list(sources)), OK_DNS, "catch_all")
+    return s[0], s[1], next((r for r in s[2] if r.startswith("catch_all_")), "")
+
+
+check("accept-all + role address (info@) = likely good 65", lvl("info@shop.com.au"), ("risky", 65, "catch_all_likely_good"))
+check("accept-all + on its own website = likely good 65", lvl("jane@shop.com.au", sources=["website"]),
+      ("risky", 65, "catch_all_likely_good"))
+check("accept-all + a person's name from that site = likely good", lvl("j.smith@shop.com.au", people=[("john", "smith")])[2],
+      "catch_all_likely_good")
+check("accept-all + random-looking, not published = likely bad 40", lvl("xk7qz9wpv@shop.com.au"), ("risky", 40, "catch_all_likely_bad"))
+check("accept-all + random-looking but on its own website = likely good", lvl("xk7qz9wpv@shop.com.au", sources=["website"])[2],
+      "catch_all_likely_good")
+check("accept-all + typo-like domain (even info@) = likely bad", lvl("info@smithplumbng.com.au", site="smithplumbing.com.au")[2], "catch_all_likely_bad")
+check("accept-all is never verified, whatever the level", {lvl(e)[0] for e in ("info@shop.com.au", "jane@shop.com.au", "xk7qz9wpv@shop.com.au")},
+      {"risky"})
 check("server answered, no clear yes or no = unknown 40", box("unknown"), ("unknown", 40, "smtp_unknown"))
 check("no mail server reached = unknown 30", box("no_connect"), ("unknown", 30, "smtp_no_connect"))
 check("our IP blocked by the server = unknown 30, never invalid", box("blocked"), ("unknown", 30, "smtp_ip_blocked"))

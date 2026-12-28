@@ -2,7 +2,7 @@
 // match() in engine/email_rules.py, rules v6: change both together).
 import { MATCH_STYLE, STATUS_STYLE } from "@/lib/emailCheck";
 import {
-  ACCEPT_ALL_POINTS, FREE_OFF_SITE_MAX, MATCH_HIGH, MATCH_MEDIUM, MATCH_START, NEAR_PENALTY, NO_MX_POINTS, POINTS,
+  ACCEPT_ALL_POINTS, CATCH_ALL_LEVELS, FREE_OFF_SITE_MAX, MATCH_HIGH, MATCH_MEDIUM, MATCH_START, NEAR_PENALTY, NO_MX_POINTS, POINTS,
 } from "@/lib/emailSteps";
 import { card } from "./ui";
 
@@ -81,6 +81,9 @@ export default function ScoringGuide() {
           ["7 The mail server said the mailbox does not exist · a hard bounce", "invalid", "bad"],
           ["4 Parked / for-sale domain · no DNS answer on 5 runs over 14+ days", "risky", "warn"],
           ["7 The server says yes to every address (accept-all)", "risky", "warn"],
+          [`… accept-all, likely real: on its own website / contact page, 2+ sources, a person's name, or info@ / sales@ +${CATCH_ALL_LEVELS.catch_all_likely_good}`, "risky", "warn"],
+          ["… accept-all, unsure: no sign either way +0", "risky", "warn"],
+          [`… accept-all, likely not real: random-looking (not published) or a typo-like domain ${CATCH_ALL_LEVELS.catch_all_likely_bad}`, "risky", "warn"],
           ["4 No DNS answer yet · 6–7 the mail server gave no clear answer or could not be reached", "unknown", "info"],
         ]} />
 
@@ -124,8 +127,8 @@ export default function ScoringGuide() {
       <p className="mt-3 text-xs text-slate-500">
         <b className="text-slate-700">Steps 6–8 (our own mail server check):</b> the only way to know a mailbox exists
         before sending. It talks to the domain&apos;s mail server like a sender would and stops before any email is sent.
-        It is off for now: it needs a server with port 25 open and a checker domain, so every email whose domain takes mail
-        stays <Badge s="unverified">Unverified</Badge>, whatever its <Badge s="high" match>business match</Badge>.
+        It runs for the checks you start on this page; an email it did not reach stays{" "}
+        <Badge s="unverified">Unverified</Badge>, whatever its <Badge s="high" match>business match</Badge>.
       </p>
     </details>
   );

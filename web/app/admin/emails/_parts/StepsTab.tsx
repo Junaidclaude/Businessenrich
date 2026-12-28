@@ -39,9 +39,13 @@ type CheckRow = {
 };
 
 const SOURCE: Record<string, string> = { worker: "automatic", web: "from this page", cli: "from the PC" };
+/** a list / companies check asked the mail servers when its step 6 (smtp) has any answer besides off / skip */
+const askedMailbox = (counts: Record<string, unknown> | null) =>
+  Object.keys(((counts?.steps as Record<string, Record<string, number>> | undefined)?.smtp) ?? {})
+    .some((k) => k !== "off" && k !== "skip");
 const fromJob = (j: VerifyJob): Entry => ({
   ...j, ref: `j${j.id}`, kind: j.kind === "companies" ? "companies" : j.pairs_total === 1 ? "single" : "list",
-  label: j.label || `#${j.id}`, counts: j.counts ?? {}, level: "dns",
+  label: j.label || `#${j.id}`, counts: j.counts ?? {}, level: askedMailbox(j.counts) ? "smtp" : "dns",
   sub: j.kind === "companies" ? "Companies" : j.pairs_total === 1 ? "One email" : `List · ${n(j.pairs_total)}`,
 });
 const fromRun = (r: CheckRun): Entry => ({

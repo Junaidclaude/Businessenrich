@@ -390,8 +390,22 @@ other addresses.
 |---|---|---|---|---|
 | refused | accepted | – | ✓ pass | **+10** (`POINTS['catch_all']`) |
 | no clear answer (or not asked) | accepted | `catch_all_unclear` | ? unknown | 0 (verified with 90) |
-| accepted too | catch_all | `accept_all` | ! warning | 0 (risky, step 7) |
+| accepted too | catch_all | `accept_all` + a level | ! warning | the level (risky, step 7) |
 | – | anything else | – | ○ not tested | 0 |
+
+**Accept-all levels (28 Dec 2026, `catch_all_level`):** the server says yes to every address, so no SMTP test can
+tell a real mailbox from a made-up one; only a bounce can. Other signs decide a level (still **risky**, never verified):
+
+| Level | When (first that fits) | Points on top of `ACCEPT_ALL_POINTS` |
+|---|---|---|
+| `catch_all_likely_bad` | near-miss domain (one letter off its website / a big provider) | −10 |
+| `catch_all_likely_good` | on its own website / contact page / JSON-LD, seen by 2+ sources, or a person's name from that site | +15 |
+| `catch_all_likely_bad` | random-looking (xk7qz9@) and not published | −10 |
+| `catch_all_likely_good` | role address (info@, sales@) | +15 |
+| `catch_all_unsure` | nothing either way | 0 |
+
+`CATCH_ALL_LEVELS` in email_rules.py and emailSteps.ts. No database row was accept-all on 28 Dec, so nothing was
+re-scored and `ALGO_VERSION` stays 6.
 
 ### Step 9: Looks real (flag)
 
@@ -637,7 +651,7 @@ Then `apply_sharing` over all pairs (step 11), DNS (steps 4–5), the mailbox ch
 7. The mailbox answer:
    - accepted → server answered +10, mailbox +50 (`mailbox_ok`), +10 more when the domain refused the made-up address
      (else `catch_all_unclear`) → **verified**;
-   - catch_all → +10, +10 (`accept_all`) → **risky**;
+   - catch_all → +10, +10 (`accept_all`), plus its level +15 / 0 / −10 → **risky**;
    - unknown → +10 (`smtp_unknown`) → **unknown**; no_connect → +0 (`smtp_no_connect`) → **unknown**;
      blocked → +0 (`smtp_ip_blocked`) → **unknown**; not_probed → +0 (`smtp_not_probed`) → **unknown**;
    - not tested → `mailbox_not_checked` → **unverified**.
@@ -649,7 +663,7 @@ Then `apply_sharing` over all pairs (step 11), DNS (steps 4–5), the mailbox ch
 |---|---|---|
 | **verified** | the mail server accepted the mailbox | 80–100: 100 every test passed; 90 made-up address unclear; 95 near-miss domain or no MX |
 | **unverified** | DNS ok (or only an A address), the mailbox not tested | 20–30: 30; 25 near-miss domain or no MX; 20 both |
-| **risky** | accept-all server (40–50), parked or unreachable domain (10–15) | 10–50 |
+| **risky** | accept-all server (30–65: likely good 60–65, unsure 45–50, likely bad 30–40), parked or unreachable domain (10–15) | 10–65 |
 | **unknown** | DNS not asked yet or no answer (10–15); the mail server gave no clear answer (35–40), none was reached, it refused our checker's IP, or it was not asked from this IP (20–30) | 10–40 |
 | **invalid** | a hard fail (steps 1–5, 7, a hard bounce) | 0 |
 | **suppressed** | do not contact: no-reply address, unsubscribed, complaint, do-not-contact list | 0 |
@@ -663,7 +677,7 @@ An unknown email's score is **provisional**: it changes when the missing answer 
 |---|---|---|
 | points per test | format 5, spelling 5, blocklist 5, domain 5, mail server 10, server answered 10, mailbox 50, not accept-all 10 | `POINTS` |
 | no MX, only an A / AAAA address | 5 | `NO_MX_POINTS` |
-| accepted by an accept-all server | 10 | `ACCEPT_ALL_POINTS` |
+| accepted by an accept-all server | 10, then its level +15 / 0 / −10 | `ACCEPT_ALL_POINTS`, `CATCH_ALL_LEVELS` |
 | business match start / high / medium | 55 / 70+ / 50–69 | `MATCH_START`, `MATCH_HIGH`, `MATCH_MEDIUM` |
 | free mail not on its own website | at most 69 | `FREE_OFF_SITE_MAX` |
 | near-miss own domain | −25 business match | `NEAR_PENALTY` |
@@ -746,7 +760,7 @@ Plumbing", website smithplumbing.com.au, suburb Newtown.
 |---|---|---|---|---|---|
 | 1 | own domain, on its contact page, mailbox not tested | info@smithplumbing.com.au | unverified 30 | high 95 | domain_match, found_on_website, contact_page, role, mx_ok, mailbox_not_checked |
 | 2 | the same, the mail server accepted it and refused the made-up address | info@smithplumbing.com.au | verified 100 | high 95 | … mx_ok, mailbox_ok |
-| 3 | the same, the server says yes to every address | info@smithplumbing.com.au | risky 50 | high 95 | … mx_ok, accept_all |
+| 3 | the same, the server says yes to every address | info@smithplumbing.com.au | risky 65 | high 95 | … mx_ok, accept_all, catch_all_likely_good |
 | 4 | the same, the mail server gave no clear answer | info@smithplumbing.com.au | unknown 40 | high 95 | … mx_ok, smtp_unknown |
 | 5 | free mail with the company name, only on Facebook | smithplumbing@gmail.com | unverified 30 | medium 69 | free_name_match, free_email, facebook_page, free_not_on_site, mx_ok, mailbox_not_checked |
 | 6 | free mail of a person named on the company's site | john.smith@gmail.com | unverified 30 | high 97 | free_name_match, free_email, named_match, found_on_website, mx_ok, mailbox_not_checked |

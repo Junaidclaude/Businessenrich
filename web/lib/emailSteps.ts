@@ -21,6 +21,13 @@ export type StepDef = {
 export const POINTS = { format: 5, spelling: 5, blocklist: 5, domain: 5, mail_server: 10, smtp: 10, mailbox: 50, catch_all: 10 } as const;
 export const NO_MX_POINTS = 5;          // only an A / AAAA address: mail may still arrive
 export const ACCEPT_ALL_POINTS = 10;    // "accepted" by a server that says yes to every address: proves little
+/** an accept-all email's level, on top of ACCEPT_ALL_POINTS (CATCH_ALL_LEVELS in engine/email_rules.py) */
+export const CATCH_ALL_LEVELS = { catch_all_likely_good: 15, catch_all_unsure: 0, catch_all_likely_bad: -10 } as const;
+const LEVEL_TEXT: Record<keyof typeof CATCH_ALL_LEVELS, string> = {
+  catch_all_likely_good: "likely real (published by the business, a person's name or a role address)",
+  catch_all_unsure: "unsure (no sign either way)",
+  catch_all_likely_bad: "likely not real (random-looking or a typo-like domain)",
+};
 
 /** A fail in 1–5 or 7 = invalid (the later steps are not reached); 6 and 8 only add points; 9 is a flag; 10–11 make
  *  the business match, which never changes the score */
@@ -41,7 +48,7 @@ export const STEPS: StepDef[] = [
     what: "the domain takes email: an MX record (only an A / AAAA address = a warning and +5: mail may still arrive). A null MX or no mail server at all = invalid",
     fail: ["null_mx", "no_mail_server"], warn: ["no_mx", "parked_domain"] },
   { key: "smtp", n: 6, label: "Server answered", group: "score", pts: "+10",
-    what: "our own mail server check (SMTP, no email is sent) reached the domain's mail server and it answered. Off for now: it needs a server with port 25 open",
+    what: "our own mail server check (SMTP, no email is sent) reached the domain's mail server and it answered",
     fail: [], warn: [] },
   { key: "mailbox", n: 7, label: "Mailbox", group: "score", pts: "+50",
     what: "the mail server accepted this exact mailbox (a server that says yes to every address: +10 and risky). The server said it does not exist, or an email to it bounced hard = invalid",
@@ -170,7 +177,7 @@ export const PHASES: { key: PhaseKey; label: string; what: string }[] = [
   { key: "read", label: "Read", what: "read the emails (and their companies)" },
   { key: "rules", label: "Rules", what: "steps 1–3 and 9–11: format, spelling, blocklists, looks real, company match (no internet needed)" },
   { key: "dns", label: "Domain lookup", what: "steps 4–5: ask DNS whether each domain exists and has a mail server" },
-  { key: "mailbox", label: "Mailbox", what: "steps 6–8: ask the domain's mail server about the exact address (our own check, no email sent; off until it runs on a server with port 25 open)" },
+  { key: "mailbox", label: "Mailbox", what: "steps 6–8: ask the domain's mail server about the exact address (our own check, no email sent; runs for checks started on this page)" },
   { key: "score", label: "Score", what: "add up the points (verified only when the mail server accepted the mailbox) and the business match" },
   { key: "save", label: "Save", what: "write the results to the database" },
 ];
@@ -240,7 +247,11 @@ export function scoreBreakdown(reasons: string[] | null | undefined, saved?: num
     add("7. The mail server accepted this mailbox", POINTS.mailbox, "mailbox");
     if (has("catch_all_unclear")) note("8. The test with a made-up address gave no clear answer: no points", "catch_all");
     else add("8. A made-up address was refused: not accept-all", POINTS.catch_all, "catch_all");
-  } else if (has("accept_all")) add("7. Accepted, but the server says yes to every address: risky", ACCEPT_ALL_POINTS, "mailbox");
+  } else if (has("accept_all")) {
+    add("7. Accepted, but the server says yes to every address: risky", ACCEPT_ALL_POINTS, "mailbox");
+    const lv = (Object.keys(CATCH_ALL_LEVELS) as (keyof typeof CATCH_ALL_LEVELS)[]).find((k) => has(k));
+    if (lv) add(`8. Accept-all level: ${LEVEL_TEXT[lv]}`, CATCH_ALL_LEVELS[lv], "catch_all");
+  }
   else if (has("smtp_unknown")) note("7. The mail server gave no clear answer: asked again later", "mailbox");
   else if (has("smtp_no_connect")) note("6. Mail server did not answer: try again later", "smtp");
   else if (has("smtp_ip_blocked")) note("6. Mail server blocked our IP: mailbox not tested", "smtp");

@@ -150,6 +150,9 @@ export const REASON_TEXT: Record<string, string> = {
   unreachable_domain: "domain gave no DNS answer on 5 runs in a row over 14+ days: risky (never invalid), asked again every 30 days",
   mailbox_ok: "the mail server accepted this mailbox (our own check, no email sent)",
   accept_all: "mail server says yes to every address: the mailbox cannot be confirmed",
+  catch_all_likely_good: "accept-all server, likely real: published by the business, a person's name or a role address",
+  catch_all_unsure: "accept-all server, unsure: no sign either way",
+  catch_all_likely_bad: "accept-all server, likely not real: random-looking or a typo-like domain",
   catch_all_unclear: "mailbox accepted; the test with a made-up address gave no clear answer",
   smtp_unknown: "mail server gave no clear answer (busy, greylisting or blocked us): asked again later",
   smtp_no_connect: "mail server did not answer: try again later",
@@ -172,6 +175,7 @@ export const REASON_TONE: Record<string, "good" | "bad" | "info"> = {
   shared_owner: "info", chain: "info", mailbox_not_checked: "info", free_email: "info", no_website: "info",
   role: "info", random_looking: "info", dns_not_checked: "info", unpublished: "info", fixed_format: "info",
   smtp_unknown: "info", smtp_no_connect: "info", catch_all_unclear: "info", smtp_ip_blocked: "info", smtp_not_probed: "info",
+  catch_all_likely_good: "info", catch_all_unsure: "info", catch_all_likely_bad: "bad",
   bad_format: "bad", file_name: "bad", glued_text: "bad", typo_domain: "bad", third_party_known: "bad",
   disposable: "bad", placeholder: "bad", no_reply: "bad", domain_not_found: "bad", null_mx: "bad",
   no_mail_server: "bad", parked_domain: "bad", dns_broken: "bad", mailbox_not_found: "bad", other_domain: "bad",
@@ -188,7 +192,7 @@ const DNC = ["unsubscribed", "complaint", "do_not_contact", "no_reply"];
 const WORST = ["do_not_contact", "unsubscribed", "complaint", "no_reply", "accept_all", "parked_domain", "third_party_shared", "footer_credit", "near_site_domain", "near_provider_domain", "unreachable_domain", "free_not_on_site", "dns_broken", "no_mx", "shared_unrelated", "shared_other_domain", "other_domain", "dns_failed", "dns_not_checked", "smtp_ip_blocked", "smtp_no_connect", "smtp_unknown", "smtp_not_probed", "random_looking", "unpublished", "no_website", "free_email", "role"];
 const NEUTRAL = ["free_email", "no_website", "random_looking", "role"];
 const GOOD = ["mailbox_ok", "domain_match", "name_match", "site_name_match", "free_name_match", "named_match", "all_sources_agree", "official_listing", "sources_agree", "contact_page", "found_on_website", "name_partial", "free_name_partial", "person_match", "two_sources", "structured_data", "facebook_page", "branch_match"];
-const FIRST: Record<string, string[]> = {"verified": ["mailbox_ok"], "risky": ["accept_all", "parked_domain", "unreachable_domain"], "unknown": ["dns_failed", "dns_not_checked", "smtp_ip_blocked", "smtp_no_connect", "smtp_unknown", "smtp_not_probed"]};
+const FIRST: Record<string, string[]> = {"verified": ["mailbox_ok"], "risky": ["catch_all_likely_bad", "catch_all_unsure", "catch_all_likely_good", "accept_all", "parked_domain", "unreachable_domain"], "unknown": ["dns_failed", "dns_not_checked", "smtp_ip_blocked", "smtp_no_connect", "smtp_unknown", "smtp_not_probed"]};
 
 /** the one reason to show first (same rule as main_reason in engine/email_rules.py): the hard fail or the
  *  do-not-contact reason; verified: the mailbox; risky / unknown: why; unverified: a real minus, else (a company's
