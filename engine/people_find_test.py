@@ -88,4 +88,39 @@ for key in ["website", "linkedin", "register_nz", "register_au_abn", "register_u
     m = load(key)
     check(f"source {key} complete", all(hasattr(m, a) for a in ("KEY", "LABEL", "RUNS_ON", "COUNTRY", "NEEDS", "find"))
           and m.KEY == key, True)
+# Find email: the best address of a person (people_find.best_email)
+from people_find import best_email  # noqa: E402
+
+D = "@porter.example"
+A, B, X, Y, Z = "sam.porter" + D, "sam" + D, "sporter" + D, "samporter" + D, "porter" + D
+NOT_FOUND = ("invalid", "rejected", ["mailbox_not_found"])
+CATCH = ("risky", "catch_all", ["accept_all"])
+NO_ANS = ("unknown", "no_connect", ["smtp_no_connect"])
+two = [{"e": A, "p": "first.last", "s": 62, "a": 1}, {"e": B, "p": "first", "s": 20, "a": 1}]
+check("email: worked mark wins", best_email(two, {A: CATCH, B: CATCH}, {B: "worked"})[:3], (B, 100, "worked"))
+check("email: verified", best_email(two, {A: NOT_FOUND, B: ("verified", "accepted", [])}, {})[:3], (B, 99, "verified"))
+prof = [{"e": A, "p": "first.last", "s": 90, "via": "gravatar", "a": 1}, {"e": B, "p": "first", "s": 30}]
+check("email: public profile", best_email(prof, {A: CATCH}, {})[:3], (A, 90, "profile"))
+check("email: refused profile -> not found", best_email(prof, {A: NOT_FOUND}, {})[:3], ("", 0, "not_found"))
+check("email: accept-all -> best guess", best_email(two, {A: CATCH, B: CATCH}, {})[:3], (A, 62, "accept_all"))
+check("email: bounced is skipped (its share goes to the rest)", best_email(two, {A: CATCH, B: CATCH}, {A: "bounced"})[:3], (B, 50, "accept_all"))
+known = [{"e": A, "p": "first.last", "s": 45}, {"e": B, "p": "first", "s": 60}]
+check("email: accept-all seen before (not asked)", best_email(known, {}, {}, asked=False)[:3], (B, 60, "accept_all"))
+check("email: all refused", best_email(two, {A: NOT_FOUND, B: NOT_FOUND}, {})[:3], ("", 0, "not_found"))
+check("email: no answer -> best guess", best_email(two, {A: NO_ANS, B: NO_ANS}, {})[:3], (A, 62, "no_answer"))
+check("email: not answered yet -> best guess", best_email(two, {}, {})[:3], (A, 62, "no_answer"))
+top = [{"e": e, "p": "", "s": s, **({"a": 1} if i < 3 else {})} for i, (e, s) in enumerate([(A, 70), (B, 10), (X, 8), (Y, 5), (Z, 3)])]
+res = best_email(top, {A: NOT_FOUND, B: NOT_FOUND, X: NOT_FOUND}, {})
+check("email: the 3 asked refused -> not found", res[:3], ("", 0, "not_found"))
+check("email: says how many were not asked", "2 not asked" in res[3], True)
+# the open guesses share the chance of the refused ones (13 asked: 9 refused, 4 no clear answer)
+pri = [26, 21, 7, 6, 6, 5, 4, 3, 3, 2, 1, 0, 0]
+open_ = {0, 1, 5, 12}
+c13 = [{"e": f"g{i}{D}", "p": "", "s": s, "a": 1} for i, s in enumerate(pri)]
+it13 = {c["e"]: (NO_ANS if i in open_ else NOT_FOUND) for i, c in enumerate(c13)}
+check("email: 9 of 13 refused -> the open ones go up", best_email(c13, it13, {})[:3], (f"g0{D}", 42, "no_answer"))
+tp = [{"e": A, "p": "first.last", "s": 70, "a": 1, "t": 1}, {"e": B, "p": "first", "s": 10, "a": 1},
+      {"e": X, "p": "flast", "s": 8, "a": 1}]
+check("email: the domain's pattern keeps its chance", best_email(tp, {A: NO_ANS, B: NO_ANS, X: NOT_FOUND}, {})[:3], (A, 70, "no_answer"))
+check("email: the domain's pattern refused -> the rest share 85", best_email(tp, {A: NOT_FOUND, B: NO_ANS, X: NO_ANS}, {})[:3], (B, 47, "no_answer"))
 print("ALL TESTS PASSED" if not bad else f"{bad} FAILED")

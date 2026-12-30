@@ -62,6 +62,7 @@ function JobDetail({ job, items }: { job: Job; items: Item[] }) {
         <span><b className="font-semibold text-slate-900">{job.people_found.toLocaleString()}</b> people found</span>
         <span><b className="font-semibold text-slate-900">{job.people_added.toLocaleString()}</b> new</span>
         {job.failed > 0 && <span className="text-rose-700">{job.failed} companies failed</span>}
+        {job.people_found > 0 && <Link href={`/admin/people-finder?tab=email&pj=${job.id}`} className="text-indigo-700 hover:underline">Find their emails →</Link>}
       </div>
       {job.error && <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{job.error}</p>}
       {!job.error && job.progress_text && <p className="text-xs text-slate-500">{job.progress_text}</p>}

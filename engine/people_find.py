@@ -1,7 +1,9 @@
 """Admin > People finder: runs the people searches made on the admin page (people_find_jobs, engine/sql/people_find_1.sql).
 
     python people_find.py --check                     which sources are ready (API keys in engine/.env) + the queue
-    python people_find.py --serve [--for 50]          server (cron, every minute): website + register searches
+    python people_find.py --serve [--for 50]          server (cron, every minute): Find email answers -> people,
+                                                      then website + register searches
+    python people_find.py --emails                    only the Find email answers -> people (people_find_2.sql)
     python people_find.py --linkedin                  PC: Chrome opens, you sign in to LinkedIn, then the queued
                                                       LinkedIn searches run (Ctrl+C stops; the job goes on next time)
     python people_find.py --linkedin --excel IN.xlsx [--out OUT.xlsx]
@@ -208,11 +210,128 @@ def run_job(db, job, ctx, deadline, pause=(0, 0)):
             time.sleep(random.uniform(*pause))
 
 
+# --- Find email: the best address of a person (people_email_finds, engine/sql/people_find_2.sql) -------------------------
+
+def open_chances(cands, usable):
+    """{email: chance} of the guesses still open when others were refused or bounced: their share grows, as the Email
+    finder scores only the open ones (web/lib/emailFinder.ts guessScores). The domain's own pattern (t) keeps its
+    chance while it is open; any other guess gets at most 50."""
+    guess = [c for c in cands if not c.get("via")]
+    left = [c for c in usable if not c.get("via")]
+    top = next((c for c in left if c.get("t")), None)
+    had_top = any(c.get("t") for c in guess)
+    mass = sum(c.get("s") or 0 for c in guess if not c.get("t")) if top or not had_top else 85
+    rest = sum(c.get("s") or 0 for c in left if not c.get("t"))
+    out = {c["e"]: int(c.get("s") or 0) for c in usable}
+    if 0 < rest < mass:                        # some were refused / bounced: the open ones share their part
+        for c in left:
+            if not c.get("t"):
+                out[c["e"]] = min(50, round((c.get("s") or 0) * mass / rest))
+    return out
+
+
+def best_email(cands, items, marks, asked=True):
+    """the person's best address -> (email, score, result, note); email '' = none.
+    cands  the guesses, best first: [{e, p, s, via, a, t}] (s = the chance it is theirs when the mail server cannot
+           tell, via = a public profile uses it, a = 1 when it was asked at the mail server, t = 1 the domain's pattern)
+    items  {email: (status, smtp_result, reasons)} of the asked addresses the mail server answered
+    marks  {email: 'worked' | 'bounced'} (Email finder: by hand, or a reply / bounce read from the mailbox)
+    asked  False = the mail server was not asked (the domain said yes to every address before)
+    The same order as the Email finder's verdict (web/app/admin/emails/_parts/FindTab.tsx)."""
+    for c in cands:
+        if marks.get(c["e"]) == "worked":
+            return c["e"], 100, "worked", "a reply came from it, or it was marked as worked"
+    refused = {e for e, (st, sm, rs) in items.items()
+               if st == "invalid" or sm == "rejected" or "mailbox_not_found" in (rs or [])}
+    usable = [c for c in cands if marks.get(c["e"]) != "bounced" and c["e"] not in refused]
+    for c in usable:
+        if items.get(c["e"], ("",))[0] == "verified":
+            return c["e"], 99, "verified", "the mail server accepted it and refused a made-up address"
+    for c in usable:
+        if c.get("via"):
+            return c["e"], 90, "profile", f"a public profile uses it ({c['via'].replace('+', ' + ')})"
+    asked_list = [c["e"] for c in cands if c.get("a")]
+    if asked and asked_list and all(e in refused for e in asked_list):
+        n = len(asked_list)
+        note = f"the mail server refused all {n}" if n == len(cands) else \
+            f"the mail server refused the {n} most likely ({len(cands) - n} not asked)"
+        return "", 0, "not_found", note
+    chance = open_chances(cands, usable)
+    guesses = [c for c in usable if chance[c["e"]] > 0]
+    if not guesses:
+        return "", 0, "not_found", "no guess is left"
+    best = max(guesses, key=lambda c: chance[c["e"]])          # the first of the highest
+    accept_all = not asked or any(sm == "catch_all" or "accept_all" in (rs or []) for (_, sm, rs) in items.values())
+    if accept_all:
+        return best["e"], chance[best["e"]], "accept_all", "the mail server says yes to every address: the most likely one"
+    return best["e"], chance[best["e"]], "no_answer", \
+        f"no clear answer for {len(guesses)} address{'es' if len(guesses) > 1 else ''}: the most likely one"
+
+
+def save_email(db, fid, person_id, email, score, result, note):
+    """the answer -> the person (a published email is kept) and its people_email_finds row"""
+    import psycopg
+    kept = False
+    try:
+        with db.transaction():
+            row = db.execute("select email, email_label from people where id = %s for update", (person_id,)).fetchone()
+            kept = bool(row and row[0] and row[1] == "published")
+            if row and not kept:
+                db.execute("""update people set email = nullif(%s, ''), email_label = case when %s <> '' then 'inferred' end,
+                                     email_score = %s, email_status = %s, email_checked_at = now()
+                               where id = %s""", (email, email, score, result, person_id))
+            text = note + ("; the published email was kept" if kept else "")
+            db.execute("""update people_email_finds set status = 'done', result = %s, best_email = %s, best_score = %s,
+                                 detail = %s, done_at = now() where id = %s""", (result, email, score, text[:300], fid))
+    except psycopg.errors.UniqueViolation:            # another row of the same person already has this address
+        db.execute("""update people_email_finds set status = 'done', result = %s, best_email = %s, best_score = %s,
+                             detail = %s, done_at = now() where id = %s""",
+                   (result, email, score, (note + "; another row of this person has it")[:300], fid))
+    return kept
+
+
+def finish_emails(db):
+    """Find email searches whose check is over (or that got a new Worked / Bounced mark) -> the best address on the
+    person. Returns how many were saved (0 when engine/sql/people_find_2.sql is not run yet)."""
+    if not db.execute("select to_regclass('public.people_email_finds') is not null").fetchone()[0]:
+        return 0
+    rows = db.execute("""
+        select f.id, f.person_id, f.job_id, f.rule, f.cands, coalesce(p.name, '')
+          from people_email_finds f
+          left join email_verify_jobs j on j.id = f.job_id
+          left join people p on p.id = f.person_id
+         where (f.status = 'checking' and (f.job_id is null or j.status in ('done', 'stopped', 'failed')))
+            or (f.status = 'done' and f.job_id is not null and f.done_at > now() - interval '60 days'
+                and exists (select 1 from email_finder_feedback fb where fb.job_id = f.job_id and fb.created_at > f.done_at))
+         order by f.id limit 200""").fetchall()
+    for fid, person_id, job_id, rule, cands, name in rows:
+        items, marks = {}, {}
+        if job_id:
+            for email, raw, st, sm, rs in db.execute(
+                    """select email, email_raw, status, smtp_result, reasons from email_verify_items
+                        where job_id = %s and checked_at is not null""", (job_id,)).fetchall():
+                items[(email or raw or "").lower()] = (st or "", sm or "", list(rs or []))
+            for email, outcome in db.execute("select email, outcome from email_finder_feedback where job_id = %s order by id",
+                                             (job_id,)).fetchall():
+                if outcome == "cleared":
+                    marks.pop(email.lower(), None)
+                else:
+                    marks[email.lower()] = outcome
+        email, score, result, note = best_email(cands or [], items, marks, asked=rule != "accept_all_known")
+        save_email(db, fid, person_id, email, score, result, note)
+        say(f"find email {fid}: {name}: {result}" + (f" {email} ({score})" if email else ""))
+    return len(rows)
+
+
 SERVER_SOURCES = [s for s in SOURCES if load_quiet(s, "RUNS_ON", "") == "server"]
 
 
 def serve(for_seconds):
     db = run_sql.connect()
+    try:                                       # Find email answers first (quick), then the people searches
+        finish_emails(db)
+    except Exception as e:  # noqa: BLE001 - must not stop the people searches
+        say(f"find email: could not save the answers: {type(e).__name__}: {str(e)[:200]}")
     ctx = {"env": env_keys()}
     deadline = time.time() + (for_seconds or 10 ** 9)
     while time.time() < deadline:
@@ -337,6 +456,11 @@ def check():
         return
     for r in db.execute("select source, status, count(*) from people_find_jobs group by 1, 2 order by 1, 2").fetchall():
         print("  job", *r)
+    if db.execute("select to_regclass('public.people_email_finds')").fetchone()[0]:
+        for r in db.execute("select status, result, count(*) from people_email_finds group by 1, 2 order by 1, 2").fetchall():
+            print("  find email", *r)
+    else:
+        print("tables: people_email_finds missing (run engine/sql/people_find_2.sql)")
 
 
 def try_one(source, company_id, probe=False):
@@ -386,9 +510,12 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--try", dest="try_", nargs=2, metavar=("SOURCE", "COMPANY_ID"))
     ap.add_argument("--probe", nargs=2, metavar=("SOURCE", "COMPANY_ID"))
+    ap.add_argument("--emails", action="store_true")
     a = ap.parse_args()
     if a.check:
         check()
+    elif a.emails:
+        print(f"{finish_emails(run_sql.connect())} saved")
     elif a.serve:
         serve(a.for_seconds)
     elif a.linkedin and a.excel:

@@ -2,17 +2,22 @@ import Link from "next/link";
 import { readPublicEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
 import FindPeopleTab from "./_parts/FindPeopleTab";
+import FindEmailTab from "./_parts/FindEmailTab";
 import CompaniesPeopleTab from "./_parts/CompaniesPeopleTab";
 
 export const dynamic = "force-dynamic";
+// Find emails reads public profiles (and each company's pages once) for up to 25 people in one click
+export const maxDuration = 120;
 
 // Admin > People finder (Apollo-style): find the people of your companies, then their emails.
 //   Find people          choose HOW (company website / LinkedIn company page / a government register + country) and
 //                        WHICH companies (the Companies page's filters), start; the server runs it (LinkedIn: your PC)
+//   Find email           the best email of those people (Email finder searches; only what is needed is asked)
 //   Companies & people   company -> how many people -> each person (title, level, where found, email)
-// The tables: engine/sql/people_find_1.sql. The runner: engine/people_find.py.
+// The tables: engine/sql/people_find_1.sql, people_find_2.sql. The runner: engine/people_find.py.
 const TABS = [
   { key: "find", label: "Find people" },
+  { key: "email", label: "Find email" },
   { key: "companies", label: "Companies & people" },
 ] as const;
 
@@ -61,7 +66,9 @@ export default async function PeopleFinderPage({ searchParams }: { searchParams:
       </nav>
       {msg && <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{msg}</p>}
       {err && <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{err}</p>}
-      {tab === "find" ? <FindPeopleTab supabase={supabase} sp={sp} /> : <CompaniesPeopleTab supabase={supabase} sp={sp} />}
+      {tab === "find" ? <FindPeopleTab supabase={supabase} sp={sp} />
+        : tab === "email" ? <FindEmailTab supabase={supabase} sp={sp} />
+        : <CompaniesPeopleTab supabase={supabase} sp={sp} />}
     </main>
   );
 }

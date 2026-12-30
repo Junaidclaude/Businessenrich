@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { likeText } from "@/lib/companies";
+import { RESULT } from "@/lib/peopleEmail";
 import { SAVED_SOURCE } from "@/lib/peopleSources";
 
 // Companies & people: company -> how many people -> each person (title, level, where found, best email).
@@ -63,6 +64,7 @@ export default async function CompaniesPeopleTab({ supabase, sp }: { supabase: S
               </summary>
               <div className="overflow-x-auto border-t border-slate-100 px-2 pb-2">
                 {c.website_url && <a href={c.website_url} target="_blank" rel="noreferrer" className="ml-2 mt-2 inline-block text-xs text-indigo-700 hover:underline">{c.website_url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}</a>}
+                {c.website_url && withEmail < people.length && <Link href={`/admin/people-finder?tab=email&q=${encodeURIComponent(c.name)}`} className="ml-3 mt-2 inline-block text-xs text-indigo-700 hover:underline">Find emails →</Link>}
                 <table className="w-full text-sm">
                   <thead><tr><th className={th}>Name</th><th className={th}>Title</th><th className={th}>Level</th><th className={th}>Found on</th><th className={th}>Email</th></tr></thead>
                   <tbody>
@@ -79,6 +81,7 @@ export default async function CompaniesPeopleTab({ supabase, sp }: { supabase: S
                         </td>
                         <td className={td}>
                           {p.email ? <span className="font-mono text-xs">{p.email}{p.email_score != null && <span className="ml-1.5 rounded bg-slate-100 px-1 font-sans text-[11px] text-slate-600">{p.email_score}</span>}</span> : <span className="text-xs text-slate-400">—</span>}
+                          {p.email_status && <div className="text-[11px] text-slate-500">{RESULT[p.email_status]?.text ?? p.email_status}</div>}
                         </td>
                       </tr>
                     ))}
