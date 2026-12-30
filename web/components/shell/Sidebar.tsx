@@ -20,6 +20,7 @@ const ADMIN: Item[] = [
   { href: "/admin/category-list", label: "Category list", icon: "list" },
   { href: "/admin/jobs", label: "Jobs", icon: "play" },
   { href: "/admin/emails", label: "Email check", icon: "mail" },
+  { href: "/admin/people-finder", label: "People finder", icon: "users" },
   { href: "/admin/review", label: "Review queue", icon: "merge" },
   { href: "/admin/conflicts", label: "Conflicts", icon: "alert" },
   { href: "/admin/settings", label: "Settings", icon: "cog" },

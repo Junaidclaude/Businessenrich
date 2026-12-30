@@ -23,7 +23,10 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 
-import duckdb
+try:
+    import duckdb          # only the Overture analysis needs it; the helpers below work without it
+except ImportError:       # (the server runs pilot_enrich / people_find without duckdb)
+    duckdb = None
 
 # Project folder = the folder above scripts/. Paths below are relative to it, so the script works
 # from wherever it is started (folder layout: docs/MOVES.md).
