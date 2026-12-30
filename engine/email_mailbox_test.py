@@ -122,6 +122,17 @@ check("pattern two first names", M.pattern_of("maryann.lee", "Mary Ann", "Lee"),
 check("pattern first only", M.pattern_of("chris", "Chris", ""), "first")
 check("pattern accents", M.pattern_of("jose.garcia", "José", "García"), "first.last")
 check("pattern none", M.pattern_of("sales", "Sam", "Porter"), "")
+# your own combinations from the search form (the same as web/lib/emailFinder.ts)
+check("pattern own f.l.last", M.pattern_of("s.p.porter", "Sam", "Porter"), "f.l.last")
+check("pattern own last_f", M.pattern_of("porter_s", "Sam", "Porter"), "last_f")
+OLD = {"first.last": "sam.porter", "first": "sam", "flast": "sporter", "firstlast": "samporter", "f.last": "s.porter",
+       "first_last": "sam_porter", "firstl": "samp", "first.l": "sam.p", "last": "porter", "last.first": "porter.sam",
+       "lastf": "porters", "first-last": "sam-porter", "lastfirst": "portersam"}
+for k, v in OLD.items():
+    check(f"make {k}", M.make_local(k, "sam", "porter"), v)
+    check(f"pattern {k}", M.pattern_of(v, "Sam", "Porter"), k)
+for bad in [".first", "first.", "first..last", "firstx", "", "jane", "first.last.f.l.first"]:
+    check(f"not a pattern {bad!r}", M.pattern_parts(bad), None)
 
 # a bounce and its cancel (email_validate.fold_events, rows oldest first)
 import email_validate as V  # noqa: E402

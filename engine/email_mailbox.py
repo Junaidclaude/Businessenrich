@@ -70,13 +70,56 @@ def hide(text, s):
 
 # --- the find patterns (same as web/lib/emailFinder.ts) ----------------------------------------------------------------
 
-PATTERNS = [
-    ("first.last", lambda f, l: f"{f}.{l}"), ("first", lambda f, l: f), ("flast", lambda f, l: f"{f[0]}{l}"),
-    ("firstlast", lambda f, l: f"{f}{l}"), ("f.last", lambda f, l: f"{f[0]}.{l}"), ("first_last", lambda f, l: f"{f}_{l}"),
-    ("firstl", lambda f, l: f"{f}{l[0]}"), ("first.l", lambda f, l: f"{f}.{l[0]}"), ("last", lambda f, l: l),
-    ("last.first", lambda f, l: f"{l}.{f}"), ("lastf", lambda f, l: f"{l}{f[0]}"), ("first-last", lambda f, l: f"{f}-{l}"),
-    ("lastfirst", lambda f, l: f"{l}{f}"),
-]
+# a pattern is written with the parts first, last, f, l and the separators . _ - ("f.l.last"); the 13 usual ones are
+# tried first, then any other combination (the search form can add its own)
+PATTERN_KEYS = ["first.last", "first", "flast", "firstlast", "f.last", "first_last", "firstl", "first.l", "last",
+                "last.first", "lastf", "first-last", "lastfirst"]
+PART = re.compile(r"first|last|f|l|[._-]")
+SEP = {".", "_", "-"}
+
+
+def pattern_parts(key):
+    """'f.l.last' -> ['f', '.', 'l', '.', 'last']; None = not a pattern"""
+    s, out = (key or "").lower(), []
+    while s:
+        m = PART.match(s)
+        if not m:
+            return None
+        out.append(m.group(0))
+        s = s[m.end():]
+    names = sum(t not in SEP for t in out)
+    sep_ok = all(t not in SEP or (0 < i < len(out) - 1 and out[i + 1] not in SEP) for i, t in enumerate(out))
+    return out if 1 <= names <= 4 and sep_ok and len(key) <= 20 else None
+
+
+def make_local(key, f, l):
+    parts = pattern_parts(key)
+    if not parts or not f or (not l and any(t in ("last", "l") for t in parts)):
+        return ""
+    val = {"first": f, "last": l, "f": f[:1], "l": l[:1]}
+    return "".join(val.get(t, t) for t in parts)[:64]
+
+
+def any_pattern(local, f, l):
+    """any pattern (up to 4 name parts) that makes local from f / l, simplest first ('' = none)"""
+    vals = [("first", f), ("last", l), ("f", f[:1]), ("l", l[:1])]
+
+    def walk(rest, names, prev):
+        if not rest:
+            return "" if names else None
+        if names < 4:
+            for k, v in vals:
+                if v and rest.startswith(v):
+                    tail = walk(rest[len(v):], names + 1, k)
+                    if tail is not None:
+                        return k + tail
+        if names and prev not in SEP and rest[0] in SEP:
+            tail = walk(rest[1:], names, rest[0])
+            if tail:
+                return rest[0] + tail
+        return None
+
+    return walk(local, 0, "") or ""
 
 
 def name_parts(name):
@@ -89,11 +132,16 @@ def name_parts(name):
 def pattern_of(local, first, last):
     """the pattern of THIS person's address; every split of the name into first / last is tried ('' = none)"""
     words = name_parts(first) + name_parts(last)
-    for k in range(1, len(words) + 1):
-        f, l = "".join(words[:k]), "".join(words[k:])
-        for p, make in PATTERNS:
-            if (l or p == "first") and make(f, l) == local.lower():
+    lc = local.lower()
+    splits = [("".join(words[:k]), "".join(words[k:])) for k in range(1, len(words) + 1)]
+    for f, l in splits:
+        for p in PATTERN_KEYS:
+            if make_local(p, f, l) == lc:
                 return p
+    for f, l in splits:
+        p = any_pattern(lc, f, l)
+        if p and make_local(p, f, l) == lc:
+            return p
     return ""
 
 # --- reading one message ---------------------------------------------------------------------------------------------

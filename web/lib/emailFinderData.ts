@@ -3,7 +3,8 @@
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
-  candidates, domainGuess, domainWeights, orderPatterns, patternOf, shapeOf, siteEmails, type Candidate, type Known,
+  PATTERN_KEYS, candidates, domainGuess, domainWeights, orderPatterns, patternOf, shapeOf, siteEmails, type Candidate,
+  type Known,
 } from "./emailFinder";
 
 type Search = { job_id: number; domain: string; first_name: string; last_name: string; known?: Known[] | null };
@@ -134,16 +135,18 @@ export async function domainKnown(sb: SupabaseClient, domain: string): Promise<{
 
 export type FindPlan = { list: Candidate[]; guess: string; why: string; known: Known[]; profiles: ProfileChecks };
 
-/** the addresses to ask, best first, and the domain's pattern if one is known */
-export async function findPlan(sb: SupabaseClient, first: string, last: string, domain: string): Promise<FindPlan> {
-  const guesses = candidates(first, last, domain);              // every pattern: their public profiles are looked up now
+/** the addresses to ask, best first, and the domain's pattern if one is known. keys = the patterns chosen on the
+ *  form (default the 13 usual ones). */
+export async function findPlan(sb: SupabaseClient, first: string, last: string, domain: string,
+                               keys: string[] = PATTERN_KEYS): Promise<FindPlan> {
+  const guesses = candidates(first, last, domain, keys);        // every chosen pattern: public profiles looked up now
   const [global, dom, { hits: pub, checks }] = await Promise.all([
     globalWeights(sb), domainKnown(sb, domain), publicProfiles(guesses.map((c) => c.email)),
   ]);
   const fresh: Known[] = guesses.filter((c) => pub.has(c.email))
     .map((c) => ({ e: c.email, src: "public", p: c.pattern, via: pub.get(c.email) }));
   const known = [...fresh, ...dom.known.filter((k) => !pub.has(k.e))];
-  const order = orderPatterns(domainWeights(known), global);
+  const order = orderPatterns(domainWeights(known), global, keys);
   const { guess, why } = domainGuess(known);
   const none = dom.pages ? `no person's address on ${dom.pages} page${dom.pages === 1 ? "" : "s"} of its website`
                          : "its website could not be read";

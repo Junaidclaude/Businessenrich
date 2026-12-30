@@ -11,7 +11,7 @@ import { isAdmin } from "@/lib/admin";
 import { applyFilters } from "@/lib/companiesQuery";
 import { dbFilters, dbSelect } from "@/lib/emailDb";
 import { COMPANIES_MAX, LIST_MAX } from "@/lib/emailCheck";
-import { domainOf, findLabel, isFreeDomain, nameParts } from "@/lib/emailFinder";
+import { candidates, domainOf, findLabel, isFreeDomain, nameParts, patternList } from "@/lib/emailFinder";
 import { findPlan } from "@/lib/emailFinderData";
 
 async function adminClient() {
@@ -103,11 +103,17 @@ export async function findEmail(fd: FormData): Promise<void> {
   if (!domain) go(back, "err", "Type the company's website or domain (for example shop.com.au).");
   if (isFreeDomain(domain)) go(back, "err", `${domain} is a free mail provider: a person's address there cannot be found from the company. Use the company's own domain.`);
   if (!nameParts(first).length) go(back, "err", "Type at least the first name (letters).");
+  // the combinations chosen on the form (FindCombos; none sent = the 13 usual ones)
+  const keys = patternList(fd.get("combos") as string | null);
+  if (!keys.length) go(back, "err", "Choose at least one combination.");
+  if (!candidates(first, last, domain, keys).length) {
+    go(back, "err", "None of the chosen combinations works without a last name: add the last name or tick first.");
+  }
   let id = 0;
   try {
     const supabase = await adminClient();
     // the order is the answer on an accept-all server: the domain's own pattern first, then the most used ones
-    const plan = await findPlan(supabase, first, last, domain);
+    const plan = await findPlan(supabase, first, last, domain, keys);
     const { data, error } = await supabase.rpc("email_verify_emails", {
       p_label: findLabel(first, last, domain), p_rows: plan.list.map((c) => ({ e: c.email, c: "", w: "" })),
     });

@@ -36,58 +36,106 @@ export function nameParts(name: string): string[] {
   return name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(/[^a-z]+/).filter(Boolean);
 }
 
-/** the patterns in the fixed order (used when nothing better is known) */
-const PATTERNS: [string, (f: string, l: string) => string][] = [
-  ["first.last", (f, l) => `${f}.${l}`],
-  ["first", (f) => f],
-  ["flast", (f, l) => `${f[0]}${l}`],
-  ["firstlast", (f, l) => `${f}${l}`],
-  ["f.last", (f, l) => `${f[0]}.${l}`],
-  ["first_last", (f, l) => `${f}_${l}`],
-  ["firstl", (f, l) => `${f}${l[0]}`],
-  ["first.l", (f, l) => `${f}.${l[0]}`],
-  ["last", (_f, l) => l],
-  ["last.first", (f, l) => `${l}.${f}`],
-  ["lastf", (f, l) => `${l}${f[0]}`],
-  ["first-last", (f, l) => `${f}-${l}`],
-  ["lastfirst", (f, l) => `${l}${f}`],
+/** the patterns in the fixed order (used when nothing better is known). A pattern is written with the parts first,
+ *  last, f (first letter of the first name), l (first letter of the last name) and the separators . _ - : any such
+ *  combination works ("f.l.last", "last_f"), so the person searching can add their own (FindCombos). */
+export const PATTERN_KEYS = [
+  "first.last", "first", "flast", "firstlast", "f.last", "first_last", "firstl", "first.l", "last", "last.first", "lastf",
+  "first-last", "lastfirst",
 ];
-export const PATTERN_KEYS = PATTERNS.map(([p]) => p);
-const MAKE = new Map(PATTERNS);
+/** most patterns in one search (each one is an address the mail server is asked about) */
+export const MAX_PATTERNS = 20;
+
+const PART = /^(first|last|f|l|[._-])/;
+const SEP = new Set([".", "_", "-"]);
+
+/** "f.l.last" -> ["f", ".", "l", ".", "last"]; null = not a pattern (1..4 name parts, a separator only between two) */
+export function patternParts(key: string): string[] | null {
+  let s = key.toLowerCase().replace(/\s+/g, "");
+  if (!s || s.length > 20) return null;
+  const out: string[] = [];
+  while (s) {
+    const m = PART.exec(s);
+    if (!m) return null;
+    out.push(m[1]);
+    s = s.slice(m[1].length);
+  }
+  const names = out.filter((t) => !SEP.has(t)).length;
+  const sepOk = out.every((t, i) => !SEP.has(t) || (i > 0 && i < out.length - 1 && !SEP.has(out[i + 1])));
+  return names >= 1 && names <= 4 && sepOk ? out : null;
+}
+
+/** the pattern written the standard way ('' = not a pattern): " First.Last " -> "first.last" */
+export const cleanPattern = (key: string) => patternParts(key)?.join("") ?? "";
+
+/** does the pattern need a last name? */
+export const needsLast = (key: string) => (patternParts(key) ?? []).some((t) => t === "last" || t === "l");
+
+/** the local part for first / last (letters only); '' = the pattern needs a last name and there is none */
+export function makeLocal(key: string, f: string, l: string): string {
+  const parts = patternParts(key);
+  if (!parts || !f || (!l && needsLast(key))) return "";
+  return parts.map((t) => (t === "first" ? f : t === "last" ? l : t === "f" ? f[0] : t === "l" ? l[0] : t)).join("").slice(0, 64);
+}
 
 /** pattern -> how the address looks for Jane Smith ("first.last" -> "jane.smith@") */
-export const patternExample = (p: string) => (MAKE.get(p)?.("jane", "smith") ?? p) + "@";
+export const patternExample = (p: string, first = "jane", last = "smith") => (makeLocal(p, first, last) || p) + "@";
+
+/** the patterns to use from the form's list ("first.last,flast,f.l.last"): the valid ones, no doubles, at most
+ *  MAX_PATTERNS. Nothing sent (an old form) = the 13 usual ones. */
+export function patternList(text: string | null | undefined): string[] {
+  if (text == null || text === "") return PATTERN_KEYS;
+  return [...new Set(text.split(",").map(cleanPattern).filter(Boolean))].slice(0, MAX_PATTERNS);
+}
 
 export type Candidate = { email: string; pattern: string };
 
 /** the addresses to check, in the given pattern order (default: the fixed order), no doubles. Without a last name
- *  only first@. */
+ *  only the patterns that do not need one (first@). */
 export function candidates(first: string, last: string, domain: string, order: string[] = PATTERN_KEYS): Candidate[] {
   const f = nameParts(first).join("");
   const l = nameParts(last).join("");
   if (!f || !domain) return [];
   const out = new Map<string, string>();
   for (const pattern of order) {
-    const make = MAKE.get(pattern);
-    if (!make || (!l && pattern !== "first")) continue;
-    const local = make(f, l).slice(0, 64);
+    const local = makeLocal(pattern, f, l);
     if (local && !out.has(local)) out.set(local, pattern);
   }
   return [...out].map(([local, pattern]) => ({ email: `${local}@${domain}`, pattern }));
 }
 
-/** the pattern of an address of THIS person: every split of the name into first / last is tried ("Mary Ann Lee").
- *  '' = none of the patterns. */
+/** any pattern (up to 4 name parts) that makes this local part from f / l, simplest first ('' = none) */
+function anyPattern(local: string, f: string, l: string): string {
+  const vals: [string, string][] = [["first", f], ["last", l], ["f", f[0] ?? ""], ["l", l[0] ?? ""]];
+  const walk = (rest: string, names: number, prev: string): string | null => {
+    if (!rest) return names ? "" : null;
+    if (names < 4) {
+      for (const [k, v] of vals) {
+        if (v && rest.startsWith(v)) {
+          const tail = walk(rest.slice(v.length), names + 1, k);
+          if (tail !== null) return k + tail;
+        }
+      }
+    }
+    if (names && !SEP.has(prev) && SEP.has(rest[0])) {
+      const tail = walk(rest.slice(1), names, rest[0]);
+      if (tail !== null && tail !== "") return rest[0] + tail;
+    }
+    return null;
+  };
+  return walk(local, 0, "") ?? "";
+}
+
+/** the pattern of an address of THIS person: every split of the name into first / last is tried ("Mary Ann Lee");
+ *  the 13 usual patterns first, then any other combination of the parts ("f.l.last"). '' = none. */
 export function patternOf(local: string, first: string, last: string): string {
   const words = [...nameParts(first), ...nameParts(last)];
   const lc = local.toLowerCase();
-  for (let k = 1; k <= words.length; k++) {
-    const f = words.slice(0, k).join("");
-    const l = words.slice(k).join("");
-    for (const [p, make] of PATTERNS) {
-      if (!l && p !== "first") continue;
-      if (make(f, l) === lc) return p;
-    }
+  const splits = Array.from({ length: words.length }, (_, i) => [words.slice(0, i + 1).join(""), words.slice(i + 1).join("")]);
+  for (const [f, l] of splits) for (const p of PATTERN_KEYS) if (makeLocal(p, f, l) === lc) return p;
+  for (const [f, l] of splits) {
+    const p = anyPattern(lc, f, l);
+    if (p && makeLocal(p, f, l) === lc) return p;
   }
   return "";
 }
@@ -207,9 +255,9 @@ const BASE: Record<string, number> = {
 const share = (global: Record<string, number>, p: string) => Math.sqrt(Math.max(0, global[p] ?? 0)) + (BASE[p] ?? 0.5);
 
 /** the pattern order: the domain's own first (bounced ones last), then our data, then the fixed order */
-export function orderPatterns(domain: Record<string, number>, global: Record<string, number>): string[] {
+export function orderPatterns(domain: Record<string, number>, global: Record<string, number>, keys: string[] = PATTERN_KEYS): string[] {
   const score = (p: string, i: number) => (domain[p] ?? 0) * 1000 + share(global, p) - i * 0.001;
-  return PATTERN_KEYS.map((p, i) => [p, score(p, i)] as const).sort((a, b) => b[1] - a[1]).map(([p]) => p);
+  return keys.map((p, i) => [p, score(p, i)] as const).sort((a, b) => b[1] - a[1]).map(([p]) => p);
 }
 
 /** the domain's pattern and where it comes from ('' = not known): "2 addresses on its website, 1 that worked" */

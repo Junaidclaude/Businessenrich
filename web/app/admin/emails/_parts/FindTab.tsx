@@ -6,6 +6,7 @@ import { ITEM_SELECT, JOB_SELECT, mainReason, type VerifyItem, type VerifyJob } 
 import { FIND_PREFIX, guessScores, patternExample, patternOf, type Known } from "@/lib/emailFinder";
 import { globalWeights, type ProfileCheck, type ProfileChecks } from "@/lib/emailFinderData";
 import { findEmail, markFind } from "../actions";
+import FindCombos from "./FindCombos";
 import { Bar, JobPill, OfflineNote, ReasonChip, StatusBadge, btnPrimary, card, input, label, n, one, td, th, when } from "./ui";
 
 // Admin > Email check > Find email: a person's address at a company. The usual patterns (first.last@, first@,
@@ -275,8 +276,9 @@ export default async function FindTab({ supabase, sp, online }: { supabase: Supa
               <input name="last" className={input} placeholder="Smith" autoComplete="off" />
             </label>
           </div>
+          <FindCombos />
           <SubmitButton className={`${btnPrimary} w-full`} pendingText="Reading the website…">Find email</SubmitButton>
-          <p className="text-[11px] text-slate-400">About 13 addresses per search, asked 5 per connection. Use it by hand: the checker&apos;s IP is shared.</p>
+          <p className="text-[11px] text-slate-400">Asked 5 per connection. Use it by hand: the checker&apos;s IP is shared.</p>
         </form>
 
         <div className="space-y-4">
