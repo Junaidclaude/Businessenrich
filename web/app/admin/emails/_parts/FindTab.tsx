@@ -4,7 +4,7 @@ import AutoRefresh from "@/components/admin/AutoRefresh";
 import SubmitButton from "@/components/admin/SubmitButton";
 import { ITEM_SELECT, JOB_SELECT, mainReason, type VerifyItem, type VerifyJob } from "@/lib/emailCheck";
 import { FIND_PREFIX, guessScores, patternExample, patternOf, type Known } from "@/lib/emailFinder";
-import { globalWeights } from "@/lib/emailFinderData";
+import { globalWeights, type ProfileCheck, type ProfileChecks } from "@/lib/emailFinderData";
 import { findEmail, markFind } from "../actions";
 import { Bar, JobPill, OfflineNote, ReasonChip, StatusBadge, btnPrimary, card, input, label, n, one, td, th, when } from "./ui";
 
@@ -27,7 +27,10 @@ const local = (e: string) => e.split("@")[0];
 const unsure = (i: VerifyItem) => !!i.checked_at && i.status !== "verified" && i.status !== "invalid";
 
 /** email_finder_searches (engine/sql/email_check_11.sql); null for searches made before it */
-type Search = { first_name: string; last_name: string; guess: string; guess_why: string; known: Known[] | null };
+type Search = {
+  first_name: string; last_name: string; guess: string; guess_why: string; known: Known[] | null;
+  profiles?: ProfileChecks | null;                  // null / missing = searched before this was saved (email_check_13.sql)
+};
 type Mark = { outcome: "worked" | "bounced"; auto: boolean };
 type Marks = Map<string, Mark>;
 
@@ -173,6 +176,29 @@ function Verdict({ job, items, search, marks, scores }: {
   );
 }
 
+/** what Gravatar and keys.openpgp.org said about the guessed addresses: found / none / no answer */
+function ProfileLine({ search }: { search: Search | null }) {
+  const c = search?.profiles;
+  const chip = (name: string, r: ProfileCheck) => {
+    const ok = r.asked - r.failed;
+    const [cls, text] = r.found.length
+      ? ["border-emerald-200 bg-emerald-50 text-emerald-800", `found for ${r.found.join(", ")}`]
+      : !ok ? ["border-amber-200 bg-amber-50 text-amber-800", "did not answer"]
+      : ["border-slate-200 bg-slate-50 text-slate-600", `none of the ${ok} addresses`];
+    return (
+      <span className={`rounded-md border px-2 py-0.5 ${cls}`}>
+        <b className="font-medium">{name}:</b> {text}{r.failed && ok ? ` (${r.failed} did not answer)` : ""}
+      </span>
+    );
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+      <span>Public profiles (no email sent):</span>
+      {c ? <>{chip("Gravatar", c.gravatar)}{chip("PGP key (keys.openpgp.org)", c.pgp)}</> : <span>not saved for this search</span>}
+    </div>
+  );
+}
+
 /** Worked / Bounced for one address (the latest mark counts; the marked one is shown filled) */
 function MarkButtons({ job, email, pattern, m }: { job: number; email: string; pattern: string; m?: Mark }) {
   const b = "rounded-md border px-2 py-0.5 text-xs font-medium";
@@ -213,7 +239,7 @@ export default async function FindTab({ supabase, sp, online }: { supabase: Supa
   const finds = (recent ?? []) as unknown as VerifyJob[];
   // the search and its marks (email_check_11.sql; empty before it is run)
   const [searchRes, markRes] = job ? await Promise.all([
-    supabase.from("email_finder_searches").select("first_name, last_name, guess, guess_why, known").eq("job_id", job.id).maybeSingle(),
+    supabase.from("email_finder_searches").select("*").eq("job_id", job.id).maybeSingle(),   // * : profiles may not exist yet
     supabase.from("email_finder_feedback").select("email, outcome, created_by").eq("job_id", job.id).order("id"),
   ]) : [{ data: null }, { data: [] }];
   const search = (searchRes.data ?? null) as unknown as Search | null;
@@ -261,6 +287,7 @@ export default async function FindTab({ supabase, sp, online }: { supabase: Supa
                 <div className="flex items-center gap-2 text-xs text-slate-500"><JobPill s={job.status} />{when(job.created_at)}</div>
               </div>
               <Verdict job={job} items={items} search={search} marks={marks} scores={scores} />
+              <ProfileLine search={search} />
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead><tr><th className={th}>#</th><th className={th}>Address</th><th className={th}>Score</th><th className={th}>Answer</th><th className={th}>Why</th></tr></thead>

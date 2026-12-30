@@ -66,14 +66,15 @@ export async function globalWeights(sb: SupabaseClient): Promise<Record<string, 
  *    gravatar  the profile-picture service of WordPress: only the MD5 hash of the address is sent; 200 = an account
  *              exists, 404 = none (d=404)
  *    pgp       keys.openpgp.org: a published key for this address (the key owner confirmed it by email)
- *  -> the services that answered "yes" ('' = none or no answer; a timeout is never a "no" that counts) */
-async function profileOf(email: string): Promise<string[]> {
-  const ask = async (url: string) => {
+ *  -> per service: true = yes (200), false = none (404), null = no answer (timeout, rate limit, error) */
+type Answer = boolean | null;
+async function profileOf(email: string): Promise<{ gravatar: Answer; pgp: Answer }> {
+  const ask = async (url: string): Promise<Answer> => {
     try {
       const r = await fetch(url, { signal: AbortSignal.timeout(6000), cache: "no-store", redirect: "follow" });
-      return r.status === 200;
+      return r.status === 200 ? true : r.status === 404 ? false : null;
     } catch {
-      return false;
+      return null;
     }
   };
   const md5 = createHash("md5").update(email.trim().toLowerCase()).digest("hex");
@@ -81,13 +82,28 @@ async function profileOf(email: string): Promise<string[]> {
     ask(`https://www.gravatar.com/avatar/${md5}?d=404&s=1`),
     ask(`https://keys.openpgp.org/vks/v1/by-email/${encodeURIComponent(email)}`),
   ]);
-  return [g && "gravatar", p && "pgp"].filter(Boolean) as string[];
+  return { gravatar: g, pgp: p };
 }
 
-/** public profiles of all the guesses at once -> address -> "gravatar" | "pgp" | "gravatar+pgp" (only the hits) */
-export async function publicProfiles(emails: string[]): Promise<Map<string, string>> {
-  const got = await Promise.all(emails.map(async (e) => [e, (await profileOf(e)).join("+")] as const));
-  return new Map(got.filter(([, v]) => v));
+/** what one service said about all the guesses (kept in email_finder_searches.profiles, email_check_13.sql) */
+export type ProfileCheck = { asked: number; found: string[]; failed: number };
+export type ProfileChecks = { gravatar: ProfileCheck; pgp: ProfileCheck };
+
+/** public profiles of all the guesses at once -> hits: address -> "gravatar" | "pgp" | "gravatar+pgp", and what each
+ *  service said (found, none, no answer) */
+export async function publicProfiles(emails: string[]): Promise<{ hits: Map<string, string>; checks: ProfileChecks }> {
+  const got = await Promise.all(emails.map(async (e) => [e, await profileOf(e)] as const));
+  const sum = (k: "gravatar" | "pgp"): ProfileCheck => ({
+    asked: emails.length,
+    found: got.filter(([, r]) => r[k] === true).map(([e]) => e),
+    failed: got.filter(([, r]) => r[k] === null).length,
+  });
+  const hits = new Map<string, string>();
+  for (const [e, r] of got) {
+    const via = [r.gravatar && "gravatar", r.pgp && "pgp"].filter(Boolean).join("+");
+    if (via) hits.set(e, via);
+  }
+  return { hits, checks: { gravatar: sum("gravatar"), pgp: sum("pgp") } };
 }
 
 /** the addresses known at the domain and what they show (feedback > public profiles > confirmed finds > website >
@@ -116,12 +132,12 @@ export async function domainKnown(sb: SupabaseClient, domain: string): Promise<{
   return { known, pages: site.pages };
 }
 
-export type FindPlan = { list: Candidate[]; guess: string; why: string; known: Known[] };
+export type FindPlan = { list: Candidate[]; guess: string; why: string; known: Known[]; profiles: ProfileChecks };
 
 /** the addresses to ask, best first, and the domain's pattern if one is known */
 export async function findPlan(sb: SupabaseClient, first: string, last: string, domain: string): Promise<FindPlan> {
   const guesses = candidates(first, last, domain);              // every pattern: their public profiles are looked up now
-  const [global, dom, pub] = await Promise.all([
+  const [global, dom, { hits: pub, checks }] = await Promise.all([
     globalWeights(sb), domainKnown(sb, domain), publicProfiles(guesses.map((c) => c.email)),
   ]);
   const fresh: Known[] = guesses.filter((c) => pub.has(c.email))
@@ -131,5 +147,7 @@ export async function findPlan(sb: SupabaseClient, first: string, last: string, 
   const { guess, why } = domainGuess(known);
   const none = dom.pages ? `no person's address on ${dom.pages} page${dom.pages === 1 ? "" : "s"} of its website`
                          : "its website could not be read";
-  return { list: candidates(first, last, domain, order), guess, why: guess ? why : none, known: known.slice(0, 30) };
+  return {
+    list: candidates(first, last, domain, order), guess, why: guess ? why : none, known: known.slice(0, 30), profiles: checks,
+  };
 }

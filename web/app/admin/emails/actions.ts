@@ -114,10 +114,13 @@ export async function findEmail(fd: FormData): Promise<void> {
     if (error) throw new Error(error.message);
     id = Number(data);
     // remembered for the result page and the next searches (skipped quietly until email_check_11.sql is run)
-    await supabase.from("email_finder_searches").insert({
+    const row = {
       job_id: id, domain, first_name: first, last_name: last, guess: plan.guess, guess_why: plan.why.slice(0, 300),
       known: plan.known,
-    });
+    };
+    // profiles = what Gravatar / keys.openpgp.org said (email_check_13.sql); saved without it until that SQL is run
+    const saved = await supabase.from("email_finder_searches").insert({ ...row, profiles: plan.profiles });
+    if (saved.error) await supabase.from("email_finder_searches").insert(row);
   } catch (e) {
     go(back, "err", "Could not start the search: " + errText(e));
   }
