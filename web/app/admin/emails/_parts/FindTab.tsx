@@ -31,9 +31,19 @@ type Search = { first_name: string; last_name: string; guess: string; guess_why:
 type Mark = { outcome: "worked" | "bounced"; auto: boolean };
 type Marks = Map<string, Mark>;
 
-/** the score of each address (null = not answered yet) */
+/** public profiles found for this search's guesses: address -> "gravatar" | "pgp" | "gravatar+pgp" */
+function profilesOf(search: Search | null): Map<string, string> {
+  return new Map((search?.known ?? []).filter((k) => k.src === "public" && k.via).map((k) => [k.e, k.via as string]));
+}
+
+const PROFILE: Record<string, string> = { gravatar: "Gravatar profile", pgp: "PGP key" };
+const profileText = (via: string) => via.split("+").map((v) => PROFILE[v] ?? v).join(" + ");
+
+/** the score of each address (null = not answered yet); a public profile = 90 (the address exists, the mail server
+ *  could not say) */
 function scoresOf(items: VerifyItem[], marks: Marks, search: Search | null, global: Record<string, number> | null,
                   first: string, last: string): Map<number, number | null> {
+  const pub = profilesOf(search);
   const out = new Map<number, number | null>();
   const worked = items.some((i) => marks.get(i.email)?.outcome === "worked" || i.status === "verified");
   const guesses = items.filter((i) => unsure(i) && !marks.has(i.email));
@@ -50,7 +60,7 @@ function scoresOf(items: VerifyItem[], marks: Marks, search: Search | null, glob
     const m = marks.get(i.email);
     out.set(i.id, m ? (m.outcome === "worked" ? 100 : 0)
       : i.status === "verified" ? 99 : i.status === "invalid" ? 0
-      : !i.checked_at ? null : worked ? 0 : (gi.get(i.id) ?? 0));
+      : !i.checked_at ? null : worked ? 0 : pub.has(i.email) ? 90 : (gi.get(i.id) ?? 0));
   }
   return out;
 }
@@ -104,6 +114,22 @@ function Verdict({ job, items, search, marks, scores }: {
     );
   }
   const acceptAll = items.some((i) => i.smtp_result === "catch_all" || (i.reasons ?? []).includes("accept_all"));
+  const pub = profilesOf(search);
+  const withProfile = found.length ? [] : items.filter((i) => pub.has(i.email) && marks.get(i.email)?.outcome !== "bounced");
+  if (withProfile.length) {
+    return (
+      <div className={`${box} border-emerald-200 bg-emerald-50 text-emerald-900`}>
+        <div className="font-semibold">Found: a public profile uses this address</div>
+        <ul className="mt-1 space-y-0.5">
+          {withProfile.map((i) => <li key={i.id}><span className="font-mono text-base">{i.email}</span> <span className="text-xs">({profileText(pub.get(i.email) ?? "")})</span></li>)}
+        </ul>
+        <p className="mt-1 text-xs text-emerald-800">
+          Someone set up a {profileText(pub.get(withProfile[0].email) ?? "")} with this exact address, so it exists. No email was sent to find it.
+          {acceptAll ? " The mail server says yes to every address, so it could not confirm it itself." : ""}
+        </p>
+      </div>
+    );
+  }
   const rejected = items.filter((i) => (i.reasons ?? []).includes("mailbox_not_found"));
   if (found.length) {
     return (
@@ -201,6 +227,7 @@ export default async function FindTab({ supabase, sp, online }: { supabase: Supa
   // our data's pattern counts, only when there are guesses to score (kept for an hour)
   const global = done && items.some(unsure) ? await globalWeights(supabase) : null;
   const scores = scoresOf(items, marks, search, global, first, last);
+  const profiles = profilesOf(search);
 
   return (
     <div className="space-y-4">
@@ -243,7 +270,10 @@ export default async function FindTab({ supabase, sp, online }: { supabase: Supa
                         <td className={`${td} tabular-nums text-slate-400`}>{i.pos}</td>
                         <td className={`${td} font-mono`}>
                           {local(i.email || i.email_raw)}<span className="text-slate-400">@{(i.email || i.email_raw).split("@")[1]}</span>
-                          <div className="font-sans text-[11px] text-slate-400">{patternOf(local(i.email), first, last)}</div>
+                          <div className="font-sans text-[11px] text-slate-400">
+                            {patternOf(local(i.email), first, last)}
+                            {profiles.has(i.email) && <span className="ml-1.5 rounded bg-emerald-100 px-1 text-emerald-800">{profileText(profiles.get(i.email) ?? "")}</span>}
+                          </div>
                         </td>
                         <td className={td}><Score v={scores.get(i.id)} /></td>
                         <td className={td}>

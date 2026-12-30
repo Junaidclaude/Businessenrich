@@ -1,11 +1,12 @@
 // Find email: what is known before the mail server is asked (server side only). Every read here is optional: before
 // engine/sql/email_check_11.sql is run the finder / feedback tables are missing, and the search simply uses less.
+import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   candidates, domainGuess, domainWeights, orderPatterns, patternOf, shapeOf, siteEmails, type Candidate, type Known,
 } from "./emailFinder";
 
-type Search = { job_id: number; domain: string; first_name: string; last_name: string };
+type Search = { job_id: number; domain: string; first_name: string; last_name: string; known?: Known[] | null };
 type Mark = { email: string; pattern: string; outcome: "worked" | "bounced" | "cleared" };
 
 const SEARCH_COLS = "job_id, domain, first_name, last_name";
@@ -61,11 +62,40 @@ export async function globalWeights(sb: SupabaseClient): Promise<Record<string, 
   return w;
 }
 
-/** the addresses known at the domain and what they show (feedback > confirmed finds > website > our data) */
+/** does a public profile exist for this exact address? (no email is sent)
+ *    gravatar  the profile-picture service of WordPress: only the MD5 hash of the address is sent; 200 = an account
+ *              exists, 404 = none (d=404)
+ *    pgp       keys.openpgp.org: a published key for this address (the key owner confirmed it by email)
+ *  -> the services that answered "yes" ('' = none or no answer; a timeout is never a "no" that counts) */
+async function profileOf(email: string): Promise<string[]> {
+  const ask = async (url: string) => {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(6000), cache: "no-store", redirect: "follow" });
+      return r.status === 200;
+    } catch {
+      return false;
+    }
+  };
+  const md5 = createHash("md5").update(email.trim().toLowerCase()).digest("hex");
+  const [g, p] = await Promise.all([
+    ask(`https://www.gravatar.com/avatar/${md5}?d=404&s=1`),
+    ask(`https://keys.openpgp.org/vks/v1/by-email/${encodeURIComponent(email)}`),
+  ]);
+  return [g && "gravatar", p && "pgp"].filter(Boolean) as string[];
+}
+
+/** public profiles of all the guesses at once -> address -> "gravatar" | "pgp" | "gravatar+pgp" (only the hits) */
+export async function publicProfiles(emails: string[]): Promise<Map<string, string>> {
+  const got = await Promise.all(emails.map(async (e) => [e, (await profileOf(e)).join("+")] as const));
+  return new Map(got.filter(([, v]) => v));
+}
+
+/** the addresses known at the domain and what they show (feedback > public profiles > confirmed finds > website >
+ *  our data) */
 export async function domainKnown(sb: SupabaseClient, domain: string): Promise<{ known: Known[]; pages: number }> {
   const [db, searches, marks, site] = await Promise.all([
     sb.from("email_checks").select("email").eq("domain", domain).eq("is_current", true).limit(300),
-    sb.from("email_finder_searches").select(SEARCH_COLS).eq("domain", domain).limit(300),
+    sb.from("email_finder_searches").select(`${SEARCH_COLS}, known`).eq("domain", domain).limit(300),
     sb.from("email_finder_feedback").select("email, pattern, outcome").eq("domain", domain).order("id").limit(1000),
     siteEmails(domain),
   ]);
@@ -75,7 +105,9 @@ export async function domainKnown(sb: SupabaseClient, domain: string): Promise<{
   for (const m of latestMarks((marks.data ?? []) as unknown as Mark[])) {
     push({ e: m.email, src: "feedback", p: m.pattern, bad: m.outcome === "bounced" });
   }
-  for (const f of await confirmed(sb, (searches.data ?? []) as unknown as Search[])) push({ e: f.e, src: "find", p: f.p });
+  const earlier = (searches.data ?? []) as unknown as Search[];
+  for (const s of earlier) for (const k of s.known ?? []) if (k.src === "public") push(k);   // profiles found before
+  for (const f of await confirmed(sb, earlier)) push({ e: f.e, src: "find", p: f.p });
   for (const e of site.emails) push({ e, src: "site", p: shapeOf(e.split("@")[0])?.p ?? "" });
   for (const r of (db.data ?? []) as unknown as { email: string }[]) {
     const e = String(r.email ?? "").toLowerCase();
@@ -88,10 +120,16 @@ export type FindPlan = { list: Candidate[]; guess: string; why: string; known: K
 
 /** the addresses to ask, best first, and the domain's pattern if one is known */
 export async function findPlan(sb: SupabaseClient, first: string, last: string, domain: string): Promise<FindPlan> {
-  const [global, dom] = await Promise.all([globalWeights(sb), domainKnown(sb, domain)]);
-  const order = orderPatterns(domainWeights(dom.known), global);
-  const { guess, why } = domainGuess(dom.known);
+  const guesses = candidates(first, last, domain);              // every pattern: their public profiles are looked up now
+  const [global, dom, pub] = await Promise.all([
+    globalWeights(sb), domainKnown(sb, domain), publicProfiles(guesses.map((c) => c.email)),
+  ]);
+  const fresh: Known[] = guesses.filter((c) => pub.has(c.email))
+    .map((c) => ({ e: c.email, src: "public", p: c.pattern, via: pub.get(c.email) }));
+  const known = [...fresh, ...dom.known.filter((k) => !pub.has(k.e))];
+  const order = orderPatterns(domainWeights(known), global);
+  const { guess, why } = domainGuess(known);
   const none = dom.pages ? `no person's address on ${dom.pages} page${dom.pages === 1 ? "" : "s"} of its website`
                          : "its website could not be read";
-  return { list: candidates(first, last, domain, order), guess, why: guess ? why : none, known: dom.known.slice(0, 30) };
+  return { list: candidates(first, last, domain, order), guess, why: guess ? why : none, known: known.slice(0, 30) };
 }

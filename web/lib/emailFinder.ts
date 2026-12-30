@@ -179,17 +179,18 @@ export function shapeOf(local: string): { p: string; w: number } | null {
 // --- putting it together ----------------------------------------------------------------------------------------------
 
 /** an address known at the domain and its pattern. src: db = our collected emails, find = an earlier find the mail
- *  server confirmed, feedback = marked by hand (bad = bounced), site = found on the company's own pages now */
-export type Known = { e: string; src: "db" | "find" | "feedback" | "site"; p: string; bad?: boolean };
+ *  server confirmed, feedback = marked by hand (bad = bounced), site = found on the company's own pages now,
+ *  public = a public profile exists for that exact address (via: gravatar / pgp; no email is sent to find it) */
+export type Known = { e: string; src: "db" | "find" | "feedback" | "site" | "public"; p: string; bad?: boolean; via?: string };
 
-const SURE = { feedback: 3, find: 2, site: 1, db: 1 } as const;
+const SURE = { feedback: 3, find: 2, public: 2, site: 1, db: 1 } as const;
 
 /** the domain's pattern weights; a pattern that bounced here is strongly negative */
 export function domainWeights(known: Known[]): Record<string, number> {
   const w: Record<string, number> = {};
   for (const k of known) {
     if (!k.p) continue;
-    const sure = k.src === "feedback" || k.src === "find" ? 1 : (shapeOf(k.e.split("@")[0])?.w ?? 0);
+    const sure = k.src === "feedback" || k.src === "find" || k.src === "public" ? 1 : (shapeOf(k.e.split("@")[0])?.w ?? 0);
     w[k.p] = (w[k.p] ?? 0) + (k.bad ? -10 : SURE[k.src] * sure);
   }
   return w;
@@ -222,6 +223,7 @@ export function domainGuess(known: Known[]): { guess: string; why: string } {
   };
   const why = [
     count("feedback", "address that worked", "addresses that worked"),
+    count("public", "address with a public profile", "addresses with a public profile"),
     count("find", "address the mail server confirmed", "addresses the mail server confirmed"),
     count("site", "address on its website", "addresses on its website"),
     count("db", "address in our data", "addresses in our data"),
