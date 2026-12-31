@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 import random
+import re
 import socket
 import sys
 import time
@@ -379,13 +380,44 @@ def save_email(db, fid, person_id, email, score, result, note):
     return kept
 
 
+def learn_settings(db):
+    """Find email > Settings > Learning (engine/sql/people_find_8.sql): None = off (or the table is missing), else
+    True / False = mark a learned format verified"""
+    if not db.execute("select to_regclass('public.email_find_settings') is not null").fetchone()[0]:
+        return None
+    row = db.execute("select learn_format, learn_verified from email_find_settings where id = 1").fetchone()
+    return bool(row[1]) if row and row[0] else None
+
+
+def learned_pattern(cands, email):
+    """the format of a found address, if it can be learned: its guess's pattern; never one asked as a variant of a
+    company format (its letters are not that pattern)"""
+    c = next((c for c in cands if c.get("e") == email), None)
+    pat = (c or {}).get("p") or ""
+    return pat if c and not c.get("v") and re.fullmatch(r"[a-z0-9._-]{1,20}", pat) else ""
+
+
+def learn_format(db, domain, cands, email, verified):
+    """a person's address found at a company without a format -> the format saved for the company (Settings >
+    Learning). A format already there (saved by hand or learned) is never changed. -> the pattern saved, or ''"""
+    pat = learned_pattern(cands, email)
+    if not pat or not domain or not db.execute("select to_regclass('public.email_formats') is not null").fetchone()[0]:
+        return ""
+    if db.execute("select 1 from email_formats where domain = %s or mail_domain = %s", (domain, domain)).fetchone():
+        return ""
+    db.execute("""insert into email_formats (domain, pattern, mail_domain, verified, created_by)
+                  values (%s, %s, '', %s, null) on conflict (domain) do nothing""", (domain, pat, verified))
+    return pat
+
+
 def finish_emails(db):
     """Find email searches whose check is over (or that got a new Worked / Bounced mark) -> the best address on the
     person. Returns how many were saved (0 when engine/sql/people_find_2.sql is not run yet)."""
     if not db.execute("select to_regclass('public.people_email_finds') is not null").fetchone()[0]:
         return 0
     rows = db.execute("""
-        select f.id, f.person_id, f.job_id, f.rule, f.cands, coalesce(p.name, ''), coalesce(j.status, ''), f.status
+        select f.id, f.person_id, f.job_id, f.rule, f.cands, coalesce(p.name, ''), coalesce(j.status, ''), f.status,
+               coalesce(f.domain, '')
           from people_email_finds f
           left join email_verify_jobs j on j.id = f.job_id
           left join people p on p.id = f.person_id
@@ -393,7 +425,8 @@ def finish_emails(db):
             or (f.status = 'done' and f.job_id is not null and f.done_at > now() - interval '60 days'
                 and exists (select 1 from email_finder_feedback fb where fb.job_id = f.job_id and fb.created_at > f.done_at))
          order by f.id limit 200""").fetchall()
-    for fid, person_id, job_id, rule, cands, name, jstatus, fstatus in rows:
+    learn = learn_settings(db) if rows else None
+    for fid, person_id, job_id, rule, cands, name, jstatus, fstatus, domain in rows:
         items, marks = {}, {}
         if job_id:
             for email, raw, st, sm, rs in db.execute(
@@ -414,6 +447,10 @@ def finish_emails(db):
         email, score, result, note = best_email(cands or [], items, marks, asked=rule != "accept_all_known")
         save_email(db, fid, person_id, email, score, result, note)
         say(f"find email {fid}: {name}: {result}" + (f" {email} ({score})" if email else ""))
+        if learn is not None and result in ("verified", "worked") and email:
+            pat = learn_format(db, domain, cands or [], email, learn)
+            if pat:
+                say(f"find email {fid}: {domain}: format {pat} learned" + (" (verified)" if learn else ""))
     return len(rows)
 
 

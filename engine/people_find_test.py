@@ -170,4 +170,10 @@ check("email: the refused taught one is no guess, the silent ones are no answer"
       P.best_email(_c2, {"saps@porter.example": ("unknown", "not_probed", []), "sapr@porter.example": _no}, {})[:3],
       ("", 0, "no_answer"))
 
+# learning (Settings > Learning): a guess's own pattern, never a variant of a company format
+check("learn: a guess's pattern", P.learned_pattern([{"e": "sam.porter@porter.example", "p": "first.last"}], "sam.porter@porter.example"),
+      "first.last")
+check("learn: never a variant", P.learned_pattern(_c, "saps@porter.example"), "")
+check("learn: not in the list", P.learned_pattern(_c, "x@porter.example"), "")
+
 print("ALL TESTS PASSED" if not bad else f"{bad} FAILED")

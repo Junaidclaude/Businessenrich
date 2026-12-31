@@ -6,13 +6,14 @@ import { MAX_PATTERNS, PATTERN_KEYS, type SavedFormat, cleanPattern, describePat
 
 // Find email form: which combinations (patterns) the search asks about. The 13 usual ones can be ticked off, your own
 // can be added: typed (f2_le2, or an address written for the example name), or with the helper (PatternBuilder: choose
-// the parts or a known rule; closed until opened). Kept in this browser
-// (localStorage) for the next searches; sent to findEmail as one hidden field (combos).
+// the parts or a known rule; closed until opened). Kept in this browser (localStorage) for the next searches, or, with
+// `initial`, started from the saved list and kept by its form (People finder > Find email > Settings); sent as one
+// hidden field (combos).
 
 const STORE = "businessenrich.find.combos.v1";
 type Saved = { off: string[]; custom: string[] };
 
-export default function FindCombos({ saved = [] }: { saved?: SavedFormat[] }) {
+export default function FindCombos({ saved = [], initial }: { saved?: SavedFormat[]; initial?: string[] }) {
   const box = useRef<HTMLDivElement>(null);
   const [off, setOff] = useState<string[]>([]);
   const [custom, setCustom] = useState<string[]>([]);
@@ -22,8 +23,15 @@ export default function FindCombos({ saved = [] }: { saved?: SavedFormat[] }) {
   const [helper, setHelper] = useState(false);
   const [loaded, setLoaded] = useState(false);
 
-  // the saved choice of this browser
+  // the saved choice: the list given (Settings), else this browser's
   useEffect(() => {
+    if (initial) {
+      const keys = initial.length ? initial : PATTERN_KEYS;
+      setOff(PATTERN_KEYS.filter((k) => !keys.includes(k)));
+      setCustom(keys.filter((k) => !PATTERN_KEYS.includes(k)));
+      setLoaded(true);
+      return;
+    }
     try {
       const s = JSON.parse(localStorage.getItem(STORE) ?? "null") as Saved | null;
       if (s) {
@@ -32,10 +40,11 @@ export default function FindCombos({ saved = [] }: { saved?: SavedFormat[] }) {
       }
     } catch { /* nothing saved */ }
     setLoaded(true);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initial?.join(",")]);
   useEffect(() => {
-    if (loaded) localStorage.setItem(STORE, JSON.stringify({ off, custom }));
-  }, [off, custom, loaded]);
+    if (loaded && !initial) localStorage.setItem(STORE, JSON.stringify({ off, custom }));
+  }, [off, custom, loaded, initial]);
 
   // the name typed in the form, for the examples
   useEffect(() => {

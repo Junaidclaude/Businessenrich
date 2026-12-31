@@ -2,16 +2,18 @@
 
 import SubmitButton from "@/components/admin/SubmitButton";
 import type { SavedFormat } from "@/lib/emailFinder";
+import type { FindSettings as Settings, Pace } from "@/lib/findSettings";
 import { EMAIL_MAX_CHOICES } from "@/lib/peopleEmail";
 import { EMAIL_TICK_MAX } from "@/lib/peopleEmailPick";
-import FindCombos from "../../emails/_parts/FindCombos";
+import FindSettings from "./FindSettings";
 import { START_FORM, useTicked } from "./StartBar";
 
 // Find email: start for the ticked people (or the people of the ticked companies), or for all that match the filters
-// (at most N, the most senior first). The row tick boxes sit in the table (PickRow, form = START_FORM).
+// (at most N, the most senior first), as set in Settings. The row tick boxes sit in the table (PickRow, form = START_FORM).
 
-export default function EmailStartBar({ action, query, total, view, saved = [] }: {
+export default function EmailStartBar({ action, query, total, view, saved = [], settings, paces, missing }: {
   action: (fd: FormData) => Promise<void>; query: string; total: number; view: "people" | "companies"; saved?: SavedFormat[];
+  settings: Settings; paces: Pace[]; missing: string;
 }) {
   const n = useTicked();
   const btn = "inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-semibold shadow-sm disabled:cursor-not-allowed disabled:opacity-40";
@@ -19,12 +21,8 @@ export default function EmailStartBar({ action, query, total, view, saved = [] }
   return (
     <form id={START_FORM} action={action} className="space-y-3 rounded-xl border border-indigo-100 bg-indigo-50/60 p-4">
       <input type="hidden" name="query" value={query} />
-      <div className="grid gap-3 md:grid-cols-2">
-        <FindCombos saved={saved} />
-        <label className="flex items-start gap-2 text-sm text-slate-700">
-          <input type="checkbox" name="needed" value="1" defaultChecked className="mt-1" />
-          <span>Ask the mail server only what is needed<span className="block text-[11px] text-slate-500">The 3 most likely when the domain&apos;s pattern is known, only the address with a public profile, none on an accept-all domain.</span></span>
-        </label>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <FindSettings s={settings} paces={paces} missing={missing} saved={saved} query={query} />
       </div>
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <SubmitButton name="mode" value="selected" disabled={n === 0} pendingText="Reading public profiles…" className={`${btn} bg-indigo-600 text-white hover:bg-indigo-700`}>

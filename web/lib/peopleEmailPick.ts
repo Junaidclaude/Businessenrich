@@ -82,7 +82,7 @@ export function peopleSelect(f: EmailPick, withRows: boolean): string {
   ].filter(Boolean).join(", ");
   return withRows
     ? `id, name, title, seniority, email, email_status, email_score, email_checked_at, business_id, b:businesses!inner(${inB})`
-    : `id, first_name, last_name, seniority, b:businesses!inner(${inB})`;
+    : `id, name, first_name, last_name, seniority, b:businesses!inner(${inB})`;
 }
 
 /** real people with a first name at a company with a website, and the filters */

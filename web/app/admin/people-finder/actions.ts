@@ -14,6 +14,7 @@ import { DomainMemo, EMAIL_MAX_CHOICES, LEVELS, LEVEL_RANK, formatPeople, planPe
 import { EMAIL_TICK_MAX, applyPeople, emailPickQuery, parseEmailPick, peopleSelect } from "@/lib/peopleEmailPick";
 import { applyPick, parsePick, pickQuery, pickSelect } from "@/lib/peoplePick";
 import { LINKEDIN_CHOICES, LINKEDIN_DAY_MAX, MAX_CHOICES, sourceOf } from "@/lib/peopleSources";
+import { type FindSettings, combosOf, readFindSettings } from "@/lib/findSettings";
 
 const BACK = "/admin/people-finder";
 
@@ -101,14 +102,14 @@ export async function startPeopleFind(fd: FormData): Promise<void> {
 }
 
 type EmailPerson = {
-  id: number; first_name: string; last_name: string | null; seniority: string;
+  id: number; name: string; first_name: string; last_name: string | null; seniority: string;
   b: { website_url: string | null } | null;
 };
 
 /** one person of a Find email search: the plan (lib/peopleEmail.ts), the Email finder search with the addresses to
  *  ask (if any), and the people_email_finds row engine/people_find.py finishes */
 async function emailOne(sb: SupabaseClient, memo: DomainMemo, p: EmailPerson, pos: number, batch: number,
-                        keys: string[], neededOnly: boolean): Promise<"started" | "skipped" | "failed"> {
+                        keys: string[], neededOnly: boolean, set: FindSettings): Promise<"started" | "skipped" | "failed"> {
   const domain = domainOf(p.b?.website_url ?? "");
   const base = { batch_id: batch, person_id: p.id, pos, domain };
   const save = async (row: Record<string, unknown>) => {
@@ -121,7 +122,8 @@ async function emailOne(sb: SupabaseClient, memo: DomainMemo, p: EmailPerson, po
   }
   try {
     const first = p.first_name, last = p.last_name ?? "";
-    const plan = await planPerson(sb, memo, first, last, domain, keys, neededOnly);
+    const plan = await planPerson(sb, memo, first, last, domain, keys, neededOnly,
+                                  { full: p.name, step2: set.step2, step2Max: set.step2_max, middle: set.middle_names });
     const mail = plan.domain;                                   // a taught format may name another mail domain
     const row = { rule: plan.rule, asked: plan.ask.length, total: plan.cands.length, cands: plan.cands, domain: mail };
     if (plan.rule === "skip") {
@@ -153,7 +155,7 @@ type Got = { started: number; skipped: number; failed: number };
 
 /** a Find email search of these people (people_email_batches + one people_email_finds row each) -> its id */
 async function runBatch(sb: SupabaseClient, people: EmailPerson[], label: string, keys: string[], neededOnly: boolean,
-                        got: Got): Promise<number> {
+                        set: FindSettings, got: Got): Promise<number> {
   const b = await sb.from("people_email_batches")
     .insert({ label: label.slice(0, 200), combos: keys.join(","), needed_only: neededOnly, total: people.length }).select("id").single();
   if (b.error) throw new Error(b.error.message);
@@ -161,7 +163,7 @@ async function runBatch(sb: SupabaseClient, people: EmailPerson[], label: string
   const memo = new DomainMemo(sb);
   // 4 at a time: each one asks Gravatar / keys.openpgp.org about its guesses (a company's pages are read once)
   for (let i = 0; i < people.length; i += 4) {
-    const res = await Promise.all(people.slice(i, i + 4).map((p, k) => emailOne(sb, memo, p, i + k + 1, batch, keys, neededOnly)));
+    const res = await Promise.all(people.slice(i, i + 4).map((p, k) => emailOne(sb, memo, p, i + k + 1, batch, keys, neededOnly, set)));
     for (const r of res) got[r] += 1;
   }
   return batch;
@@ -184,19 +186,17 @@ export async function findPeopleEmails(fd: FormData): Promise<void> {
   const mode = String(fd.get("mode") ?? "") === "all" ? "all" : "selected";
   const max = mode === "selected" ? EMAIL_TICK_MAX
     : EMAIL_MAX_CHOICES.includes(Number(fd.get("max"))) ? Number(fd.get("max")) : 5;
-  const keys = patternList(fd.get("combos") as string | null);
-  if (!keys.length) goPick(back, "err", "Choose at least one combination.");
-  const neededOnly = fd.get("needed") === "1";
   const ids = [...new Set(fd.getAll("ids").map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 500);
   if (mode === "selected" && !ids.length) goPick(back, "err", `Tick some ${f.view} first.`);
   let batch = 0;
   const got: Got = { started: 0, skipped: 0, failed: 0 };
   try {
     const supabase = await adminClient();
+    const { s: set } = await readFindSettings(supabase);       // Find email > Settings
     let sel;
     if (mode === "selected" && f.view === "people") {
       // exactly the ticked people (real people with a first name, at a company with a website)
-      sel = supabase.from("people").select("id, first_name, last_name, seniority, b:businesses!inner(website_url)")
+      sel = supabase.from("people").select("id, name, first_name, last_name, seniority, b:businesses!inner(website_url)")
         .in("id", ids).eq("is_person", true).is("duplicate_of", null).neq("first_name", "").neq("b.website_url", "");
     } else {
       sel = applyPeople(supabase.from("people").select(peopleSelect(f, false)), f);
@@ -222,7 +222,7 @@ export async function findPeopleEmails(fd: FormData): Promise<void> {
       : [n, f.q && `“${f.q}”`, f.cty.join(" / "), f.grp.length && `${f.grp.length} categor${f.grp.length === 1 ? "y" : "ies"}`,
          level?.key && level.label.split(" (")[0], f.em === "co" && "nobody at the company has an email",
          f.em === "has" && "had an email", f.pj && `people search #${f.pj}`].filter(Boolean).join(" · ");
-    batch = await runBatch(supabase, people, label, keys, neededOnly, got);
+    batch = await runBatch(supabase, people, label, combosOf(set), set.only_needed, set, got);
   } catch (e) {
     if (e && typeof e === "object" && "digest" in e) throw e;   // the redirect above
     goPick(back, "err", "Could not start the email search: " + errText(e), batch ? { eb: String(batch) } : {});
@@ -305,39 +305,53 @@ export async function setFormatActive(fd: FormData): Promise<void> {
   goPick(back, "msg", `${domain}: format turned ${active ? "on" : "off"}.`);
 }
 
-/** Mail server pacing (email_pacing, engine/sql/people_find_7.sql; read by engine/email_pacing.py): how many addresses
- *  of one company are asked per time window for a mail provider, and the safety pause. A new provider name adds a row. */
-export async function savePacing(fd: FormData): Promise<void> {
+/** Find email > Settings (the popup): everything a search does, saved before a run. One form: email_find_settings
+ *  (engine/sql/people_find_8.sql) and the mail server pacing rows (email_pacing, people_find_7.sql; a new provider name
+ *  adds a row, the same name in other letters is the same row). */
+export async function saveFindSettings(fd: FormData): Promise<void> {
   const back = backOf(fd);
-  const provider = String(fd.get("provider") ?? "").trim().slice(0, 60);
-  const num = (k: string, lo: number, hi: number, empty: number | null) => {
-    const raw = String(fd.get(k) ?? "").trim();
-    if (!raw) return empty;
-    const v = Math.round(Number(raw));
-    if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`${k.replace(/_/g, " ")}: a number from ${lo} to ${hi}`);
+  const num = (raw: FormDataEntryValue | null, what: string, lo: number, hi: number, empty: number | null) => {
+    const t = String(raw ?? "").trim();
+    if (!t) return empty;
+    const v = Math.round(Number(t));
+    if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`${what}: a number from ${lo} to ${hi}`);
     return v;
   };
   try {
-    if (!provider) throw new Error("write the mail provider (as the Email check shows it, e.g. Microsoft)");
-    const row = {
-      provider,
-      per_batch: num("per_batch", 1, 1000, null),
-      wait_minutes: num("wait_minutes", 1, 1440, 15),
-      silent_after: num("silent_after", 0, 100, 0),
-      silent_pause_minutes: num("silent_pause_minutes", 1, 1440, 30),
-      updated_at: new Date().toISOString(),
+    const combos = patternList(fd.get("combos") as string | null);
+    if (!combos.length) throw new Error("choose at least one combination");
+    const on = (k: string) => fd.get(k) === "1";
+    const settings = {
+      id: 1, combos: combos.join(",") === PATTERN_KEYS.join(",") ? [] : combos, only_needed: on("only_needed"),
+      step2: on("step2"), step2_max: num(fd.get("step2_max"), "step 2 addresses", 1, 20, 9), middle_names: on("middle_names"),
+      learn_format: on("learn_format"), learn_verified: on("learn_verified"), updated_at: new Date().toISOString(),
     };
+    const names = fd.getAll("p_provider").map((v) => String(v).trim().slice(0, 60));
+    const col = (k: string) => fd.getAll(k);
+    const paces = names.map((provider, i) => provider && {
+      provider,
+      per_batch: num(col("p_per_batch")[i], `${provider}: addresses`, 1, 1000, null),
+      wait_minutes: num(col("p_wait")[i], `${provider}: minutes`, 1, 1440, 15),
+      silent_after: num(col("p_silent_after")[i], `${provider}: no answers`, 0, 100, 0),
+      silent_pause_minutes: num(col("p_pause")[i], `${provider}: pause minutes`, 1, 1440, 30),
+      updated_at: settings.updated_at,
+    }).filter((r) => !!r);
     const supabase = await adminClient();
-    // the same provider in other letters (microsoft / Microsoft) is the same row
-    const same = await supabase.from("email_pacing").select("provider").ilike("provider", provider.replace(/[%_\\]/g, "\\$&"));
-    const name = ((same.data ?? []) as { provider: string }[])[0]?.provider;
-    if (name) row.provider = name;
-    const error = same.error ?? (await supabase.from("email_pacing").upsert(row, { onConflict: "provider" })).error;
-    if (error) throw new Error(/does not exist|schema cache|could not find/i.test(error.message) ? "Run engine/sql/people_find_7.sql first." : error.message);
+    const missing = (m: string) => /does not exist|schema cache|could not find/i.test(m);
+    const r1 = await supabase.from("email_find_settings").update(settings).eq("id", 1);
+    if (r1.error) throw new Error(missing(r1.error.message) ? "Run engine/sql/people_find_8.sql first." : r1.error.message);
+    if (paces.length) {
+      const have = await supabase.from("email_pacing").select("provider");
+      if (have.error) throw new Error(missing(have.error.message) ? "Run engine/sql/people_find_7.sql first." : have.error.message);
+      const known = new Map(((have.data ?? []) as { provider: string }[]).map((r) => [r.provider.toLowerCase(), r.provider]));
+      const rows = paces.map((r) => ({ ...r, provider: known.get(r.provider.toLowerCase()) ?? r.provider }));
+      const r2 = await supabase.from("email_pacing").upsert(rows, { onConflict: "provider" });
+      if (r2.error) throw new Error(r2.error.message);
+    }
   } catch (e) {
-    goPick(back, "err", `Could not save the pacing: ${errText(e)}`);
+    goPick(back, "err", `Could not save the settings: ${errText(e)}`);
   }
-  goPick(back, "msg", "Pacing saved.");
+  goPick(back, "msg", "Settings saved.");
 }
 
 /** Company email formats > Find emails: the company's people without an address (the most senior first, at most
@@ -374,7 +388,8 @@ export async function findFormatEmails(fd: FormData): Promise<void> {
       goPick(back, "err", all.length ? `Every person of ${domain} without an email was searched with this format already.` : `Nobody at ${domain} is without an email.`);
     }
     const label = `${people.length} ${people.length === 1 ? "person" : "people"} at ${domain} · format ${row.pattern}`;
-    batch = await runBatch(supabase, people, label, PATTERN_KEYS, true, got);
+    const { s: set } = await readFindSettings(supabase);       // only the format is asked; step 2 as in Settings
+    batch = await runBatch(supabase, people, label, combosOf(set), true, set, got);
   } catch (e) {
     if (e && typeof e === "object" && "digest" in e) throw e;   // the redirects above
     goPick(back, "err", "Could not start the email search: " + errText(e), batch ? { eb: String(batch) } : {});

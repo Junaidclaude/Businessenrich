@@ -16,7 +16,7 @@
 // engine/people_find.py saves the answer on the person when the check is done (engine/sql/people_find_2.sql).
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
-  candidates, codeVariants, domainOf, domainGuess, nearPatterns, domainWeights, guessScores, orderPatterns, patternExample, type Known,
+  candidates, codeVariants, makeLocal, otherNames, domainOf, domainGuess, nearPatterns, domainWeights, guessScores, orderPatterns, patternExample, type Known,
 } from "./emailFinder";
 import { domainKnown, globalWeights, publicProfiles, taughtFormat, type Format, type ProfileChecks } from "./emailFinderData";
 
@@ -89,9 +89,14 @@ export class DomainMemo {
   }
 }
 
+/** the second check of a taught format (Find email > Settings): the person's full name (its middle parts), on / off,
+ *  how many addresses at most, the middle parts on / off */
+export type StepTwo = { full?: string; step2?: boolean; step2Max?: number; middle?: boolean };
+
 /** the guesses for one person, best first, and which of them the mail server is asked about */
 export async function planPerson(sb: SupabaseClient, memo: DomainMemo, first: string, last: string, site: string,
-                                 chosen: string[], neededOnly: boolean): Promise<PersonPlan> {
+                                 chosen: string[], neededOnly: boolean, opt: StepTwo = {}): Promise<PersonPlan> {
+  const { full = "", step2 = true, step2Max = 9, middle = true } = opt;
   const fmt = await memo.formatOf(site);
   const domain = fmt?.mail_domain || site;
   const near = fmt ? nearPatterns(fmt.pattern) : [];
@@ -126,13 +131,22 @@ export async function planPerson(sb: SupabaseClient, memo: DomainMemo, first: st
   });
   if (fmt && top === fmt.pattern) {
     const have = new Set(cands.map((c) => c.e));
-    const more = codeVariants(fmt.pattern, first, last).map((x) => `${x}@${domain}`).filter((e) => !have.has(e));
-    for (const c of cands) if (near.includes(c.p) && !c.t) c.v = 1;            // asked with the taught one
+    // the taught format with the middle parts of the name first (Sam Jo Lee Porter: lee, jo), then the
+    // code's other letters
+    const more = !step2 ? [] : [...new Set([
+      ...(middle ? otherNames(full, first, last).map(([f, l]) => makeLocal(fmt.pattern, f, l)).filter(Boolean) : []),
+      ...codeVariants(fmt.pattern, first, last),
+    ])].map((x) => `${x}@${domain}`).filter((e) => !have.has(e));
+    if (step2) for (const c of cands) if (near.includes(c.p) && !c.t) c.v = 1;  // asked with the taught one
     // unanswered, the taught address is a fair guess: a code is often given with other letters (two people with the
     // same letters), and a format not marked verified may be wrong
     const usual = cands.find((c) => c.t);
     if (usual && !usual.via) usual.s = Math.min(usual.s, more.length ? CODE_GUESS : fmt.verified ? 90 : TAUGHT_GUESS);
     cands.splice(cands.findIndex((c) => c.t) + 1, 0, ...more.map((e): Cand => ({ e, p: fmt.pattern, s: 0, v: 1 })));
+    let n = 0;                                    // at most step2Max in the second check (Settings), the likeliest first
+    for (const c of cands) if (c.v && ++n > step2Max) delete c.v;
+    const extra = new Set(more);                  // the extra ones over that number are not kept at all
+    for (let i = cands.length - 1; i >= 0; i--) if (extra.has(cands[i].e) && !cands[i].v) cands.splice(i, 1);
   }
   const { guess, why } = domainGuess(known);
   let rule: Rule = "all";
@@ -195,7 +209,7 @@ export async function formatPeople(sb: SupabaseClient, domain: string) {
   const ids = ((biz ?? []) as { id: number; website_url: string | null }[])
     .filter((b) => domainOf(b.website_url ?? "") === domain).map((b) => b.id);
   if (!ids.length) return { ids, sel: null };
-  const sel = sb.from("people").select("id, first_name, last_name, seniority, b:businesses!inner(website_url)")
+  const sel = sb.from("people").select("id, name, first_name, last_name, seniority, b:businesses!inner(website_url)")
     .in("business_id", ids).eq("is_person", true).is("duplicate_of", null).neq("first_name", "")
     .or("email.is.null,email_status.eq.no_answer");
   return { ids, sel };

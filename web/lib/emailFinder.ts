@@ -127,6 +127,22 @@ export function makeLocal(key: string, f: string, l: string): string {
   }).join("").slice(0, 64);
 }
 
+/** words in a full name that are no name (titles, degrees, pronouns) */
+const NOT_NAME = new Set(["dr", "mr", "mrs", "ms", "miss", "prof", "jr", "sr", "phd", "mba", "md", "cpa", "she", "her", "hers", "he", "him", "his", "they", "them"]);
+
+/** the other first / last name pairs of a full name with middle parts, at most 3: Sam Jo Lee Porter -> [sam lee]
+ *  (first + a middle part: in Spanish names the own surname), [jo porter] (the middle name used as the first),
+ *  [sam leeporter] (both surnames). [] = no middle part. Asked in the second check (lib/peopleEmail.ts). */
+export function otherNames(full: string, first: string, last: string): [string, string][] {
+  const parts = nameParts(full).filter((w) => w.length > 1 && !NOT_NAME.has(w));
+  const f = nameParts(first).join(""), l = nameParts(last).join("");
+  const i = parts.indexOf(f), j = parts.lastIndexOf(l);
+  if (!f || !l || i < 0 || j <= i + 1) return [];
+  const mid = parts.slice(i + 1, j);
+  const pairs: [string, string][] = [[f, mid[mid.length - 1]], [mid[0], l], [f, mid[mid.length - 1] + l]];
+  return pairs.filter(([a, b], k) => pairs.findIndex(([c, d]) => c === a && d === b) === k);
+}
+
 /** most variants of a short code asked besides the code itself */
 export const CODE_VARIANTS = 7;
 
