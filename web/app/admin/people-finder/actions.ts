@@ -9,11 +9,11 @@ import { readPublicEnv } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
 import { isAdmin } from "@/lib/admin";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { likeText, parseCompanyFilters } from "@/lib/companies";
-import { applyFilters } from "@/lib/companiesQuery";
-import { domainOf, findLabel, isFreeDomain, patternList } from "@/lib/emailFinder";
-import { DomainMemo, EMAIL_MAX_CHOICES, LEVELS, LEVEL_RANK, RECENT_DAYS, planPerson } from "@/lib/peopleEmail";
-import { MAX_CHOICES, sourceOf } from "@/lib/peopleSources";
+import { PATTERN_KEYS, cleanPattern, domainOf, findLabel, isFreeDomain, makeLocal, nameParts, patternList, patternOf } from "@/lib/emailFinder";
+import { DomainMemo, EMAIL_MAX_CHOICES, LEVELS, LEVEL_RANK, formatPeople, planPerson } from "@/lib/peopleEmail";
+import { EMAIL_TICK_MAX, applyPeople, emailPickQuery, parseEmailPick, peopleSelect } from "@/lib/peopleEmailPick";
+import { applyPick, parsePick, pickQuery, pickSelect } from "@/lib/peoplePick";
+import { LINKEDIN_CHOICES, LINKEDIN_DAY_MAX, MAX_CHOICES, sourceOf } from "@/lib/peopleSources";
 
 const BACK = "/admin/people-finder";
 
@@ -36,54 +36,68 @@ function go(kind: "msg" | "err", text: string, extra: Record<string, string> = {
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** Start a people search: the chosen source on the companies matching the form's filters (at most `max`). */
+/** back to the Find people (or Find email) tab with its filters (query = the filters' query string) */
+function goPick(query: string, kind: "msg" | "err", text: string, extra: Record<string, string> = {}): never {
+  revalidatePath(BACK);
+  const p = new URLSearchParams(query);
+  for (const k of ["msg", "err", "job", "eb"]) p.delete(k);
+  for (const [k, v] of Object.entries(extra)) p.set(k, v);
+  if (text) p.set(kind, text.slice(0, 300));
+  redirect(`${BACK}?${p.toString()}`);
+}
+
+/** Start a people search with the chosen source: on the ticked companies (mode selected), or on every company that
+ *  matches the Find people filters (mode all, at most `max`; lib/peoplePick.ts). */
 export async function startPeopleFind(fd: FormData): Promise<void> {
+  const query = String(fd.get("query") ?? "").slice(0, 4000);
+  const sp: Record<string, string[]> = {};
+  for (const [k, v] of new URLSearchParams(query)) (sp[k] ??= []).push(v);
+  const f = parsePick(sp);
+  const back = pickQuery({ ...f, page: f.page });
   const source = sourceOf(String(fd.get("source") ?? ""));
-  if (!source) go("err", "Choose how to find people.");
-  const max = MAX_CHOICES.includes(Number(fd.get("max"))) ? Number(fd.get("max")) : 25;
-  const sp: Record<string, string> = { f: "1" };
-  for (const k of ["q", "grp", "cat", "country", "state", "list"]) sp[k] = String(fd.get(k) ?? "");
-  const f = parseCompanyFilters(sp);
-  f.bl = false;
-  if (source.country) f.country = "";                          // set below: the register's own country
-  const noPeople = fd.get("nopeople") === "1";
-  const liOnly = source.key === "linkedin" && fd.get("lionly") === "1";
+  if (!source) goPick(back, "err", "Choose how to find people.");
+  const mode = String(fd.get("mode") ?? "") === "all" ? "all" : "selected";
+  // LinkedIn goes slowly (20 companies a day on your PC): a search of it holds at most 20 companies
+  const li = source.key === "linkedin";
+  const choices = li ? LINKEDIN_CHOICES : MAX_CHOICES;
+  const max = choices.includes(Number(fd.get("max"))) ? Number(fd.get("max")) : choices[0];
   let ids: number[] = [];
   let id = 0;
   try {
     const supabase = await adminClient();
-    // the same filters as the Companies page (lib/companiesQuery), plus what this source needs
-    let sel = "id";
-    if (f.grp) sel += ", ci:category_items!inner()";
-    if (f.list) sel += ", lc:list_companies!inner()";
-    if (noPeople) sel += ", np:people()";
-    if (liOnly) sel += ", sp:social_profiles!inner()";
-    for (let from = 0; from < max; from += 1000) {
-      let q = applyFilters(supabase.from("businesses").select(sel), f);
-      if (source.key === "website" || (source.key === "linkedin" && !liOnly)) q = q.neq("website_url", "");
-      if (liOnly) q = q.eq("sp.platform", "linkedin").eq("sp.kind", "company");
-      if (source.country === "UK") q = q.in("country", ["UK", "GB"]);
-      else if (source.country) q = q.eq("country", source.country);
-      if (noPeople) q = q.is("np", null);
-      const { data, error } = await q.order("id").range(from, Math.min(from + 1000, max) - 1);
-      if (error) throw new Error(error.message);
-      const got = (data ?? []).map((r: { id: number }) => r.id);
-      ids = [...ids, ...got];
-      if (got.length < 1000) break;
+    if (mode === "selected") {
+      ids = [...new Set(fd.getAll("ids").map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, li ? LINKEDIN_DAY_MAX : 5000);
+      if (!ids.length) goPick(back, "err", "Tick some companies first.");
+    } else {
+      // what the source needs on top of the filters: a website (website; LinkedIn finds the page there), its country
+      const g = { ...f, web: f.web || source.key === "website" || (source.key === "linkedin" && !f.li) };
+      if (source.country) g.cty = [source.country];
+      for (let from = 0; from < max; from += 1000) {
+        const { data, error } = await applyPick(supabase.from("businesses").select(pickSelect(g, false)), g, false)
+          .order("name").order("id").range(from, Math.min(from + 1000, max) - 1);
+        if (error) throw new Error(error.message);
+        const got = (data ?? []).map((r: { id: number }) => r.id);
+        ids = [...ids, ...got];
+        if (got.length < 1000) break;
+      }
+      ids = [...new Set(ids)].slice(0, max);
+      if (!ids.length) goPick(back, "err", "No company matches these filters for this source.");
     }
-    ids = [...new Set(ids)].slice(0, max);
-    if (!ids.length) go("err", "No company matches these filters for this source.");
-    const label = [source.label, f.country || source.country, f.state, f.q && `“${f.q}”`].filter(Boolean).join(" · ");
+    const label = mode === "selected"
+      ? `${source.label} · ${ids.length.toLocaleString()} ticked`
+      : [source.label, (source.country ? [source.country] : f.cty).join(" / "), f.st.length <= 3 ? f.st.join(", ") : `${f.st.length} states`,
+         f.grp.length && `${f.grp.length} categor${f.grp.length === 1 ? "y" : "ies"}`, f.q && `“${f.q}”`,
+         f.pp === "none" && "no people yet"].filter(Boolean).join(" · ");
     const { data, error } = await supabase.rpc("people_find_start", {
-      p_source: source.key, p_country: source.country, p_ids: ids, p_label: label,
+      p_source: source.key, p_country: source.country, p_ids: ids, p_label: label.slice(0, 120),
     });
     if (error) throw new Error(error.message);
     id = Number(data);
   } catch (e) {
     if (e && typeof e === "object" && "digest" in e) throw e;   // the redirect above
-    go("err", "Could not start the search: " + errText(e));
+    goPick(back, "err", "Could not start the search: " + errText(e));
   }
-  go("msg", `Search started for ${ids.length.toLocaleString()} compan${ids.length === 1 ? "y" : "ies"}.`, { job: String(id) });
+  goPick(back, "msg", `Search started for ${ids.length.toLocaleString()} compan${ids.length === 1 ? "y" : "ies"}.`, { job: String(id) });
 }
 
 type EmailPerson = {
@@ -108,7 +122,8 @@ async function emailOne(sb: SupabaseClient, memo: DomainMemo, p: EmailPerson, po
   try {
     const first = p.first_name, last = p.last_name ?? "";
     const plan = await planPerson(sb, memo, first, last, domain, keys, neededOnly);
-    const row = { rule: plan.rule, asked: plan.ask.length, total: plan.cands.length, cands: plan.cands };
+    const mail = plan.domain;                                   // a taught format may name another mail domain
+    const row = { rule: plan.rule, asked: plan.ask.length, total: plan.cands.length, cands: plan.cands, domain: mail };
     if (plan.rule === "skip") {
       await save({ ...row, status: "skipped", detail: plan.detail });
       return "skipped";
@@ -116,13 +131,13 @@ async function emailOne(sb: SupabaseClient, memo: DomainMemo, p: EmailPerson, po
     let job: number | null = null;
     if (plan.ask.length) {
       const { data, error } = await sb.rpc("email_verify_emails", {
-        p_label: findLabel(first, last, domain), p_rows: plan.ask.map((e) => ({ e, c: "", w: "" })),
+        p_label: findLabel(first, last, mail), p_rows: plan.ask.map((e) => ({ e, c: "", w: "" })),
       });
       if (error) throw new Error(error.message);
       job = Number(data);
       // the Email finder's own record: its Find tab shows the search, and later searches on the domain learn from it
       await sb.from("email_finder_searches").insert({
-        job_id: job, domain, first_name: first, last_name: last, guess: plan.guess, guess_why: plan.why.slice(0, 300),
+        job_id: job, domain: mail, first_name: first, last_name: last, guess: plan.guess, guess_why: plan.why.slice(0, 300),
         known: plan.known, profiles: plan.profiles,
       });
     }
@@ -134,36 +149,58 @@ async function emailOne(sb: SupabaseClient, memo: DomainMemo, p: EmailPerson, po
   }
 }
 
-/** Find email: the best address of the chosen people (at most `max`). Each person is an Email finder search on the
- *  company's domain where only what is needed is asked at the mail server; engine/people_find.py --serve saves the
- *  best address on the person when the check is done. */
+type Got = { started: number; skipped: number; failed: number };
+
+/** a Find email search of these people (people_email_batches + one people_email_finds row each) -> its id */
+async function runBatch(sb: SupabaseClient, people: EmailPerson[], label: string, keys: string[], neededOnly: boolean,
+                        got: Got): Promise<number> {
+  const b = await sb.from("people_email_batches")
+    .insert({ label: label.slice(0, 200), combos: keys.join(","), needed_only: neededOnly, total: people.length }).select("id").single();
+  if (b.error) throw new Error(b.error.message);
+  const batch = Number(b.data.id);
+  const memo = new DomainMemo(sb);
+  // 4 at a time: each one asks Gravatar / keys.openpgp.org about its guesses (a company's pages are read once)
+  for (let i = 0; i < people.length; i += 4) {
+    const res = await Promise.all(people.slice(i, i + 4).map((p, k) => emailOne(sb, memo, p, i + k + 1, batch, keys, neededOnly)));
+    for (const r of res) got[r] += 1;
+  }
+  return batch;
+}
+
+const gotText = (got: Got) => [
+  got.started && `${got.started} searched`, got.skipped && `${got.skipped} skipped`, got.failed && `${got.failed} could not start`,
+].filter(Boolean).join(", ");
+
+/** Find email: the best address of the chosen people. The ticked people, the people of the ticked companies (at most
+ *  EMAIL_TICK_MAX, the most senior first), or all that match the filters (at most `max`; lib/peopleEmailPick.ts).
+ *  Each person is an Email finder search on the company's domain where only what is needed is asked at the mail
+ *  server; engine/people_find.py --serve saves the best address on the person when the check is done. */
 export async function findPeopleEmails(fd: FormData): Promise<void> {
-  const back = { tab: "email" };
-  const max = EMAIL_MAX_CHOICES.includes(Number(fd.get("max"))) ? Number(fd.get("max")) : 5;
+  const query = String(fd.get("query") ?? "").slice(0, 4000);
+  const sp: Record<string, string[]> = {};
+  for (const [k, v] of new URLSearchParams(query)) (sp[k] ??= []).push(v);
+  const f = parseEmailPick(sp);
+  const back = emailPickQuery(f);
+  const mode = String(fd.get("mode") ?? "") === "all" ? "all" : "selected";
+  const max = mode === "selected" ? EMAIL_TICK_MAX
+    : EMAIL_MAX_CHOICES.includes(Number(fd.get("max"))) ? Number(fd.get("max")) : 5;
   const keys = patternList(fd.get("combos") as string | null);
-  if (!keys.length) go("err", "Choose at least one combination.", back);
+  if (!keys.length) goPick(back, "err", "Choose at least one combination.");
   const neededOnly = fd.get("needed") === "1";
-  const level = LEVELS.find((l) => l.key === String(fd.get("level") ?? "")) ?? LEVELS[0];
-  const q = String(fd.get("q") ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
-  const fromJob = Number(fd.get("job")) || 0;
-  const noEmail = fd.get("noemail") === "1";
-  const notRecent = fd.get("recent") === "1";
+  const ids = [...new Set(fd.getAll("ids").map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 500);
+  if (mode === "selected" && !ids.length) goPick(back, "err", `Tick some ${f.view} first.`);
   let batch = 0;
-  const got = { started: 0, skipped: 0, failed: 0 };
+  const got: Got = { started: 0, skipped: 0, failed: 0 };
   try {
     const supabase = await adminClient();
-    let sel = supabase.from("people")
-      .select("id, first_name, last_name, seniority, b:businesses!inner(website_url)")
-      .eq("is_person", true).is("duplicate_of", null).neq("first_name", "").neq("b.website_url", "");
-    if (q) sel = sel.ilike("b.name", `%${likeText(q)}%`);
-    if (fromJob) sel = sel.eq("source_job_id", fromJob);
-    if (level.take.length) sel = sel.in("seniority", level.take);
-    if (noEmail) sel = sel.is("email", null);
-    if (notRecent) {
-      // a settled answer is kept 30 days; "no clear answer" (often greylisting) may be asked again the next day
-      const since = new Date(Date.now() - RECENT_DAYS * 86_400_000).toISOString();
-      const day = new Date(Date.now() - 86_400_000).toISOString();
-      sel = sel.or(`email_checked_at.is.null,email_checked_at.lt.${since},and(email_status.eq.no_answer,email_checked_at.lt.${day})`);
+    let sel;
+    if (mode === "selected" && f.view === "people") {
+      // exactly the ticked people (real people with a first name, at a company with a website)
+      sel = supabase.from("people").select("id, first_name, last_name, seniority, b:businesses!inner(website_url)")
+        .in("id", ids).eq("is_person", true).is("duplicate_of", null).neq("first_name", "").neq("b.website_url", "");
+    } else {
+      sel = applyPeople(supabase.from("people").select(peopleSelect(f, false)), f);
+      if (mode === "selected") sel = sel.in("business_id", ids);
     }
     const [found, busy] = await Promise.all([
       sel.order("id").limit(2000),
@@ -171,32 +208,26 @@ export async function findPeopleEmails(fd: FormData): Promise<void> {
     ]);
     if (found.error) throw new Error(found.error.message);
     const inWork = new Set(((busy.data ?? []) as { person_id: number }[]).map((r) => r.person_id));
-    const people = ((found.data ?? []) as unknown as EmailPerson[]).filter((p) => !inWork.has(p.id))
+    const all = (found.data ?? []) as unknown as EmailPerson[];
+    const people = all.filter((p) => !inWork.has(p.id))
       .sort((a, b) => (LEVEL_RANK[a.seniority] ?? 10) - (LEVEL_RANK[b.seniority] ?? 10) || a.id - b.id)
       .slice(0, max);
-    if (!people.length) go("err", "No person matches. They need a first name and a company website.", back);
-    const label = [
-      `${people.length} ${people.length === 1 ? "person" : "people"}`, q && `“${q}”`, level.key && level.label.split(" (")[0],
-      fromJob && `people search #${fromJob}`,
-    ].filter(Boolean).join(" · ");
-    const b = await supabase.from("people_email_batches")
-      .insert({ label, combos: keys.join(","), needed_only: neededOnly, total: people.length }).select("id").single();
-    if (b.error) throw new Error(b.error.message);
-    batch = Number(b.data.id);
-    const memo = new DomainMemo(supabase);
-    // 4 at a time: each one asks Gravatar / keys.openpgp.org about its guesses (a company's pages are read once)
-    for (let i = 0; i < people.length; i += 4) {
-      const res = await Promise.all(people.slice(i, i + 4).map((p, k) => emailOne(supabase, memo, p, i + k + 1, batch, keys, neededOnly)));
-      for (const r of res) got[r] += 1;
+    if (!people.length) {
+      goPick(back, "err", all.length ? "These people are being searched already." : "No person matches. They need a first name and a company website.");
     }
+    const level = LEVELS.find((l) => l.key === f.level);
+    const n = `${people.length} ${people.length === 1 ? "person" : "people"}`;
+    const label = mode === "selected"
+      ? (f.view === "people" ? `${n} ticked` : `${n} of ${ids.length} ticked compan${ids.length === 1 ? "y" : "ies"}`)
+      : [n, f.q && `“${f.q}”`, f.cty.join(" / "), f.grp.length && `${f.grp.length} categor${f.grp.length === 1 ? "y" : "ies"}`,
+         level?.key && level.label.split(" (")[0], f.em === "co" && "nobody at the company has an email",
+         f.em === "has" && "had an email", f.pj && `people search #${f.pj}`].filter(Boolean).join(" · ");
+    batch = await runBatch(supabase, people, label, keys, neededOnly, got);
   } catch (e) {
     if (e && typeof e === "object" && "digest" in e) throw e;   // the redirect above
-    go("err", "Could not start the email search: " + errText(e), batch ? { ...back, eb: String(batch) } : back);
+    goPick(back, "err", "Could not start the email search: " + errText(e), batch ? { eb: String(batch) } : {});
   }
-  const parts = [
-    got.started && `${got.started} searched`, got.skipped && `${got.skipped} skipped`, got.failed && `${got.failed} could not start`,
-  ].filter(Boolean).join(", ");
-  go("msg", `Email search started: ${parts}.`, { ...back, eb: String(batch) });
+  goPick(back, "msg", `Email search started: ${gotText(got)}.`, { eb: String(batch) });
 }
 
 /** Ask the runner to stop a search (a waiting one stops at once). */
@@ -210,4 +241,107 @@ export async function stopPeopleFind(fd: FormData): Promise<void> {
     go("err", "Could not stop it: " + errText(e), { job: String(job) });
   }
   go("msg", "Stopping: the search ends after the company it is on.", { job: String(job) });
+}
+
+/** Find email > Teach the format: the address format of a company, read from one address you know there and its
+ *  owner's name (or written as a format: f2l2, first.last). Only the format is kept (engine/sql/people_find_4.sql);
+ *  Find email then asks only that address of the company's people. */
+export async function teachFormat(fd: FormData): Promise<void> {
+  const back = backOf(fd);
+  const example = String(fd.get("example") ?? "").trim().toLowerCase().slice(0, 200);
+  const first = String(fd.get("first") ?? "").trim().slice(0, 60), last = String(fd.get("last") ?? "").trim().slice(0, 60);
+  const at = example.indexOf("@");
+  const mail = at > 0 ? domainOf(example.slice(at + 1)) : "";
+  const site = domainOf(String(fd.get("site") ?? "").trim()) || mail;
+  if (!site) goPick(back, "err", "Write the company's website (or an example address).");
+  if (isFreeDomain(site) || (mail && isFreeDomain(mail))) goPick(back, "err", `${mail || site} is a free mail provider, not a company's format.`);
+  let pattern = "";
+  if (at > 0) {
+    if (!mail || !/^[a-z0-9._+-]+$/.test(example.slice(0, at))) goPick(back, "err", "That does not look like an email address.");
+    if (!nameParts(first).length) goPick(back, "err", "Write the first and last name of the person whose address it is.");
+    pattern = patternOf(example.slice(0, at), first, last);
+    if (!pattern) goPick(back, "err", "Could not read a format from that address and name. Check the name, or write the format (like f2l2).");
+  } else {
+    pattern = cleanPattern(example);
+    if (!pattern) goPick(back, "err", "Write an example address, or a format with first, last, f, l, f2, l2 and . _ - (like first.last).");
+  }
+  const mailDomain = mail && mail !== site ? mail : "";
+  const verified = fd.get("verified") === "1";
+  try {
+    const supabase = await adminClient();
+    const { error } = await supabase.from("email_formats").upsert(
+      { domain: site, pattern, mail_domain: mailDomain, verified, active: true, updated_at: new Date().toISOString() },
+      { onConflict: "domain" });
+    if (error) {
+      if (/'(verified|active)' column/.test(error.message)) throw new Error("Run engine/sql/people_find_6.sql first (verified / turned off).");
+      if (/does not exist|schema cache|could not find/i.test(error.message)) throw new Error("The table for formats is not there yet: run engine/sql/people_find_4.sql.");
+      throw new Error(error.message);
+    }
+  } catch (e) {
+    goPick(back, "err", `Could not save the format: ${errText(e)}`);
+  }
+  goPick(back, "msg", `Format saved${verified ? " as verified" : ""}: ${site} uses ${pattern} (Jane Smith = ${makeLocal(pattern, "jane", "smith")}@${mailDomain || site}).`);
+}
+
+/** the filters to go back to (the form's hidden query) */
+function backOf(fd: FormData): string {
+  const sp: Record<string, string[]> = {};
+  for (const [k, v] of new URLSearchParams(String(fd.get("query") ?? "").slice(0, 4000))) (sp[k] ??= []).push(v);
+  return emailPickQuery(parseEmailPick(sp));
+}
+
+/** Company email formats > Turn off / Turn on (a wrong format is turned off, not deleted). */
+export async function setFormatActive(fd: FormData): Promise<void> {
+  const back = backOf(fd);
+  const domain = domainOf(String(fd.get("domain") ?? ""));
+  const active = fd.get("active") === "1";
+  try {
+    const supabase = await adminClient();
+    const { error } = await supabase.from("email_formats").update({ active, updated_at: new Date().toISOString() }).eq("domain", domain);
+    if (error) throw new Error(/active/.test(error.message) ? "Run engine/sql/people_find_6.sql first." : error.message);
+  } catch (e) {
+    goPick(back, "err", `Could not change the format: ${errText(e)}`);
+  }
+  goPick(back, "msg", `${domain}: format turned ${active ? "on" : "off"}.`);
+}
+
+/** Company email formats > Find emails: the company's people without an address (the most senior first, at most
+ *  `max`), with only the taught format and the ones next to it asked (lib/peopleEmail.ts rule taught). People
+ *  searched with this same format in the last 30 days are left out, so each run takes the next ones. */
+export async function findFormatEmails(fd: FormData): Promise<void> {
+  const back = backOf(fd);
+  const domain = domainOf(String(fd.get("domain") ?? ""));
+  const max = EMAIL_MAX_CHOICES.includes(Number(fd.get("max"))) ? Number(fd.get("max")) : 5;
+  let batch = 0;
+  const got: Got = { started: 0, skipped: 0, failed: 0 };
+  try {
+    const supabase = await adminClient();
+    const fmt = await supabase.from("email_formats").select("*").eq("domain", domain).maybeSingle();
+    const row = fmt.data as { pattern: string; active?: boolean } | null;
+    if (!row) goPick(back, "err", `No format is saved for ${domain}.`);
+    if (row.active === false) goPick(back, "err", `The format of ${domain} is turned off.`);
+    const { sel } = await formatPeople(supabase, domain);
+    if (!sel) goPick(back, "err", `No company in our data has the website ${domain}.`);
+    const [found, busy, done] = await Promise.all([
+      sel.order("id").limit(2000),
+      supabase.from("people_email_finds").select("person_id").eq("status", "checking").limit(2000),
+      // searched with this same format before (its address is the taught one, t) in the last 30 days
+      supabase.from("people_email_finds").select("person_id").eq("rule", "taught")
+        .contains("cands", JSON.stringify([{ p: row.pattern, t: 1 }])).gte("created_at", new Date(Date.now() - 30 * 86_400_000).toISOString()).limit(2000),
+    ]);
+    if (found.error) throw new Error(found.error.message);
+    const skip = new Set([...(busy.data ?? []), ...(done.data ?? [])].map((r) => (r as { person_id: number }).person_id));
+    const all = (found.data ?? []) as unknown as EmailPerson[];
+    const people = all.filter((p) => !skip.has(p.id))
+      .sort((a, b) => (LEVEL_RANK[a.seniority] ?? 10) - (LEVEL_RANK[b.seniority] ?? 10) || a.id - b.id).slice(0, max);
+    if (!people.length) {
+      goPick(back, "err", all.length ? `Every person of ${domain} without an email was searched with this format already.` : `Nobody at ${domain} is without an email.`);
+    }
+    const label = `${people.length} ${people.length === 1 ? "person" : "people"} at ${domain} · format ${row.pattern}`;
+    batch = await runBatch(supabase, people, label, PATTERN_KEYS, true, got);
+  } catch (e) {
+    if (e && typeof e === "object" && "digest" in e) throw e;   // the redirects above
+    goPick(back, "err", "Could not start the email search: " + errText(e), batch ? { eb: String(batch) } : {});
+  }
+  goPick(back, "msg", `Email search started: ${gotText(got)}.`, { eb: String(batch) });
 }

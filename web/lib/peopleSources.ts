@@ -32,3 +32,6 @@ export const SAVED_SOURCE: Record<string, string> = {
 };
 
 export const MAX_CHOICES = [25, 100, 500, 1000, 5000];
+/** LinkedIn goes slowly (engine/people_find.py LINKEDIN_*): one company every 1-2 minutes, at most 20 in 24 hours */
+export const LINKEDIN_CHOICES = [5, 10, 20];
+export const LINKEDIN_DAY_MAX = 20;

@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
-  PATTERN_KEYS, candidates, domainGuess, domainWeights, orderPatterns, patternOf, shapeOf, siteEmails, type Candidate,
+  PATTERN_KEYS, candidates, cleanPattern, domainGuess, domainWeights, orderPatterns, patternOf, shapeOf, siteEmails, type Candidate,
   type Known,
 } from "./emailFinder";
 
@@ -107,18 +107,35 @@ export async function publicProfiles(emails: string[]): Promise<{ hits: Map<stri
   return { hits, checks: { gravatar: sum("gravatar"), pgp: sum("pgp") } };
 }
 
-/** the addresses known at the domain and what they show (feedback > public profiles > confirmed finds > website >
- *  our data) */
+/** verified = an address in it is known to work (marked by hand) */
+export type Format = { pattern: string; mail_domain: string; verified: boolean };
+
+/** the company's address format taught by hand (engine/sql/people_find_4.sql email_formats); null = none taught, or
+ *  the table is not there yet. domain = the website's domain or the addresses' domain. */
+export async function taughtFormat(sb: SupabaseClient, domain: string): Promise<Format | null> {
+  if (!/^[a-z0-9.-]+$/.test(domain)) return null;
+  // "*": before engine/sql/people_find_6.sql there is no verified / active column
+  const { data, error } = await sb.from("email_formats").select("*")
+    .or(`domain.eq.${domain},mail_domain.eq.${domain}`).limit(3);
+  const f = ((data ?? []) as unknown as (Format & { active?: boolean })[]).find((r) => r.active !== false);
+  if (error || !f) return null;
+  return cleanPattern(f.pattern) ? { pattern: cleanPattern(f.pattern), mail_domain: f.mail_domain ?? "", verified: !!f.verified } : null;
+}
+
+/** the addresses known at the domain and what they show (taught format > feedback > public profiles > confirmed
+ *  finds > website > our data) */
 export async function domainKnown(sb: SupabaseClient, domain: string): Promise<{ known: Known[]; pages: number }> {
-  const [db, searches, marks, site] = await Promise.all([
+  const [db, searches, marks, site, taught] = await Promise.all([
     sb.from("email_checks").select("email").eq("domain", domain).eq("is_current", true).limit(300),
     sb.from("email_finder_searches").select(`${SEARCH_COLS}, known`).eq("domain", domain).limit(300),
     sb.from("email_finder_feedback").select("email, pattern, outcome").eq("domain", domain).order("id").limit(1000),
     siteEmails(domain),
+    taughtFormat(sb, domain),
   ]);
   const known: Known[] = [];
   const seen = new Set<string>();
   const push = (k: Known) => { if (!seen.has(k.e)) { seen.add(k.e); if (k.p) known.push(k); } };
+  if (taught) push({ e: `(taught format)@${domain}`, src: "taught", p: taught.pattern });
   for (const m of latestMarks((marks.data ?? []) as unknown as Mark[])) {
     push({ e: m.email, src: "feedback", p: m.pattern, bad: m.outcome === "bounced" });
   }

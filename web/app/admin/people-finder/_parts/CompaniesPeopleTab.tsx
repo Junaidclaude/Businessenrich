@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { likeText } from "@/lib/companies";
 import { RESULT } from "@/lib/peopleEmail";
 import { SAVED_SOURCE } from "@/lib/peopleSources";
+import { sizeText } from "@/lib/companySize";
 
 // Companies & people: company -> how many people -> each person (title, level, where found, best email).
 
@@ -13,6 +14,7 @@ type Person = {
 };
 type Company = {
   id: number; name: string; website_url: string | null; country: string | null; suburb: string | null; people: Person[];
+  company_size: string | null; linkedin_members: number | null;
 };
 
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v ?? "").trim();
@@ -27,7 +29,7 @@ export default async function CompaniesPeopleTab({ supabase, sp }: { supabase: S
   const companyId = Number(one(sp.company)) || 0;
   const page = Math.max(1, Number(one(sp.page)) || 1);
   let query = supabase.from("businesses")
-    .select("id, name, website_url, country, suburb, pf:people!inner(), people(id, name, title, seniority, source, linkedin_url, evidence_url, email, email_score, email_status)", { count: "exact" })
+    .select("id, name, website_url, country, suburb, company_size, linkedin_members, pf:people!inner(), people(id, name, title, seniority, source, linkedin_url, evidence_url, email, email_score, email_status)", { count: "exact" })
     .is("merged_into_id", null).eq("pf.is_person", true).is("pf.duplicate_of", null)
     .eq("people.is_person", true).is("people.duplicate_of", null);
   if (companyId) query = query.eq("id", companyId);
@@ -60,6 +62,7 @@ export default async function CompaniesPeopleTab({ supabase, sp }: { supabase: S
                 </span>
                 <span className="text-xs text-slate-500">
                   <b className="font-semibold text-slate-800">{people.length}</b> people{withEmail ? ` · ${withEmail} with email` : ""}
+                  {sizeText(c) && <span className="ml-2 text-slate-400">({sizeText(c)})</span>}
                 </span>
               </summary>
               <div className="overflow-x-auto border-t border-slate-100 px-2 pb-2">

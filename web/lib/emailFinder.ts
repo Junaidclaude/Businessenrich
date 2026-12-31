@@ -37,8 +37,9 @@ export function nameParts(name: string): string[] {
 }
 
 /** the patterns in the fixed order (used when nothing better is known). A pattern is written with the parts first,
- *  last, f (first letter of the first name), l (first letter of the last name) and the separators . _ - : any such
- *  combination works ("f.l.last", "last_f"), so the person searching can add their own (FindCombos). */
+ *  last, f (first letter of the first name), l (first letter of the last name), f2 / f3 / l2 / l3 (the first 2 or 3
+ *  letters) and the separators . _ - : any such combination works ("f.l.last", "last_f", "f2l2"), so the person
+ *  searching can add their own (FindCombos). */
 export const PATTERN_KEYS = [
   "first.last", "first", "flast", "firstlast", "f.last", "first_last", "firstl", "first.l", "last", "last.first", "lastf",
   "first-last", "lastfirst",
@@ -46,7 +47,7 @@ export const PATTERN_KEYS = [
 /** most patterns in one search (each one is an address the mail server is asked about) */
 export const MAX_PATTERNS = 20;
 
-const PART = /^(first|last|f|l|[._-])/;
+const PART = /^(first|last|f[23]?|l[23]?|[._-])/;
 const SEP = new Set([".", "_", "-"]);
 
 /** "f.l.last" -> ["f", ".", "l", ".", "last"]; null = not a pattern (1..4 name parts, a separator only between two) */
@@ -69,14 +70,83 @@ export function patternParts(key: string): string[] | null {
 export const cleanPattern = (key: string) => patternParts(key)?.join("") ?? "";
 
 /** does the pattern need a last name? */
-export const needsLast = (key: string) => (patternParts(key) ?? []).some((t) => t === "last" || t === "l");
+export const needsLast = (key: string) => (patternParts(key) ?? []).some((t) => t[0] === "l");
 
 /** the local part for first / last (letters only); '' = the pattern needs a last name and there is none */
 export function makeLocal(key: string, f: string, l: string): string {
   const parts = patternParts(key);
   if (!parts || !f || (!l && needsLast(key))) return "";
-  return parts.map((t) => (t === "first" ? f : t === "last" ? l : t === "f" ? f[0] : t === "l" ? l[0] : t)).join("").slice(0, 64);
+  return parts.map((t) => (t === "first" ? f : t === "last" ? l : SEP.has(t) ? t : (t[0] === "f" ? f : l).slice(0, Number(t[1] ?? 1))))
+    .join("").slice(0, 64);
 }
+
+/** most variants of a short code asked besides the code itself */
+export const CODE_VARIANTS = 7;
+
+/**
+ * A format made only of short parts (f2l2, f3l1: a code like sapo@) is given to people by the company, and when two
+ * people would get the same code one of them gets other letters of the name (saps@ for Sam Porter, not sapo@). These
+ * are those other codes, most likely first: each part keeps the name's first letter and takes later letters, the
+ * last name's part changed first, then the first name's, then both. [] = not such a format.
+ */
+export function codeVariants(key: string, first: string, last: string, max = CODE_VARIANTS): string[] {
+  const parts = patternParts(key);
+  if (!parts || !codeLike(parts)) return [];
+  const f = nameParts(first).join(""), l = nameParts(last).join("");
+  if (!f || !l) return [];
+  // the ways to write one part: the name's first letter + (n - 1) later letters in order, the usual one first
+  const ways = (w: string, n: number): string[] => {
+    const out = new Set<string>([w.slice(0, n)]);
+    const pick = (from: number, got: string) => {
+      if (got.length === n) { out.add(got); return; }
+      for (let i = from; i < w.length; i++) pick(i + 1, got + w[i]);
+    };
+    pick(1, w[0]);
+    return [...out];
+  };
+  const opts = parts.map((t) => ways(t[0] === "f" ? f : l, Number(t[1])));
+  const usual = opts.map((o) => o[0]).join("");
+  const out = new Set<string>();
+  const add = (pick: (o: string[], i: number) => string[]) => {
+    const lists = opts.map(pick);
+    const walk = (i: number, got: string) => {
+      if (i === lists.length) { if (got !== usual) out.add(got); return; }
+      for (const x of lists[i]) walk(i + 1, got + x);
+    };
+    walk(0, "");
+  };
+  add((o, i) => (parts[i][0] === "l" ? o : [o[0]]));           // the last name's letters changed
+  add((o, i) => (parts[i][0] === "f" ? o : [o[0]]));           // the first name's letters changed
+  add((o) => o);                                               // both
+  return [...out].slice(0, max);
+}
+
+/** most formats next to a taught one that are asked with it */
+export const NEAR_MAX = 4;
+
+/**
+ * The formats next to a company's format (not a code: codeVariants), asked with it because a company that writes
+ * jane.smith@ often writes some of its people another way (two Jane Smiths, an old address): one name part written as
+ * its letter or in full (first.last -> f.last, first.l), or another separator (first_last, firstlast).
+ */
+export function nearPatterns(key: string, max = NEAR_MAX): string[] {
+  const parts = patternParts(key);
+  if (!parts || codeLike(parts)) return [];
+  const swap: Record<string, string> = { first: "f", last: "l", f: "first", l: "last" };
+  const out = new Set<string>();
+  parts.forEach((t, i) => {
+    if (swap[t]) out.add(cleanPattern([...parts.slice(0, i), swap[t], ...parts.slice(i + 1)].join("")));
+  });
+  const names = parts.filter((t) => !SEP.has(t));
+  if (names.length === 2) for (const sep of ["", ".", "_"]) out.add(cleanPattern(names.join(sep)));
+  if (key === "first") for (const p of ["firstl", "first.l", "flast"]) out.add(p);    // jane@ taken: janes@, jane.s@
+  out.delete(cleanPattern(key));
+  out.delete("");
+  return [...out].filter((p) => !/^[fl]+$/.test(p.replace(/[._-]/g, ""))).slice(0, max);   // not just letters (j.s@)
+}
+
+/** a format of short parts only (f2l2, f3l1): a code the company gives */
+const codeLike = (parts: string[]) => parts.every((t) => /^[fl][23]$/.test(t));
 
 /** pattern -> how the address looks for Jane Smith ("first.last" -> "jane.smith@") */
 export const patternExample = (p: string, first = "jane", last = "smith") => (makeLocal(p, first, last) || p) + "@";
@@ -106,7 +176,9 @@ export function candidates(first: string, last: string, domain: string, order: s
 
 /** any pattern (up to 4 name parts) that makes this local part from f / l, simplest first ('' = none) */
 function anyPattern(local: string, f: string, l: string): string {
-  const vals: [string, string][] = [["first", f], ["last", l], ["f", f[0] ?? ""], ["l", l[0] ?? ""]];
+  const vals: [string, string][] = [["first", f], ["last", l], ["f", f[0] ?? ""], ["l", l[0] ?? ""],
+    ["f2", f.length > 2 ? f.slice(0, 2) : ""], ["l2", l.length > 2 ? l.slice(0, 2) : ""],
+    ["f3", f.length > 3 ? f.slice(0, 3) : ""], ["l3", l.length > 3 ? l.slice(0, 3) : ""]];
   const walk = (rest: string, names: number, prev: string): string | null => {
     if (!rest) return names ? "" : null;
     if (names < 4) {
@@ -228,17 +300,18 @@ export function shapeOf(local: string): { p: string; w: number } | null {
 
 /** an address known at the domain and its pattern. src: db = our collected emails, find = an earlier find the mail
  *  server confirmed, feedback = marked by hand (bad = bounced), site = found on the company's own pages now,
- *  public = a public profile exists for that exact address (via: gravatar / pgp; no email is sent to find it) */
-export type Known = { e: string; src: "db" | "find" | "feedback" | "site" | "public"; p: string; bad?: boolean; via?: string };
+ *  public = a public profile exists for that exact address (via: gravatar / pgp; no email is sent to find it),
+ *  taught = the company's format taught by hand (Find email > Teach the format; e is only a label, no address) */
+export type Known = { e: string; src: "db" | "find" | "feedback" | "site" | "public" | "taught"; p: string; bad?: boolean; via?: string };
 
-const SURE = { feedback: 3, find: 2, public: 2, site: 1, db: 1 } as const;
+const SURE = { taught: 5, feedback: 3, find: 2, public: 2, site: 1, db: 1 } as const;
 
 /** the domain's pattern weights; a pattern that bounced here is strongly negative */
 export function domainWeights(known: Known[]): Record<string, number> {
   const w: Record<string, number> = {};
   for (const k of known) {
     if (!k.p) continue;
-    const sure = k.src === "feedback" || k.src === "find" || k.src === "public" ? 1 : (shapeOf(k.e.split("@")[0])?.w ?? 0);
+    const sure = k.src === "site" || k.src === "db" ? (shapeOf(k.e.split("@")[0])?.w ?? 0) : 1;
     w[k.p] = (w[k.p] ?? 0) + (k.bad ? -10 : SURE[k.src] * sure);
   }
   return w;
@@ -270,6 +343,7 @@ export function domainGuess(known: Known[]): { guess: string; why: string } {
     return c ? `${c} ${c === 1 ? one : many}` : "";
   };
   const why = [
+    of.some((k) => k.src === "taught") ? "taught by hand" : "",
     count("feedback", "address that worked", "addresses that worked"),
     count("public", "address with a public profile", "addresses with a public profile"),
     count("find", "address the mail server confirmed", "addresses the mail server confirmed"),

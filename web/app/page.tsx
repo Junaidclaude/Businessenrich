@@ -22,15 +22,15 @@ export default async function Landing({ searchParams }: {
   if (typeof sp.id === "string" && /^\d+$/.test(sp.id)) redirect(`/companies/${sp.id}`);
 
   return (
-    <div className="min-h-screen bg-[#0b1430] text-white">
+    <div className="min-h-screen bg-navy text-white">
       <header className="mx-auto flex max-w-6xl items-center justify-between px-6 py-5">
         <Link href="/" className="flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-400 to-violet-600 text-sm font-bold">B</span>
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-yellow-400 text-sm font-extrabold text-navy">B</span>
           <span className="font-semibold">BusinessEnrich</span>
         </Link>
         <nav className="flex items-center gap-2 text-sm">
           <Link href="/login" className="rounded-lg px-4 py-2 text-slate-200 hover:bg-white/10">Log in</Link>
-          <Link href="/signup" className="rounded-lg bg-indigo-500 px-4 py-2 font-medium shadow-lg hover:bg-indigo-400">Sign up free</Link>
+          <Link href="/signup" className="rounded-lg bg-yellow-400 px-4 py-2 font-semibold text-navy shadow-lg hover:bg-yellow-300">Sign up free</Link>
         </nav>
       </header>
 
@@ -47,7 +47,7 @@ export default async function Landing({ searchParams }: {
           business’s own website.
         </p>
         <div className="relative mt-8 flex flex-wrap justify-center gap-3">
-          <Link href="/signup" className="rounded-xl bg-indigo-500 px-6 py-3 font-semibold shadow-lg hover:bg-indigo-400">Create a free account</Link>
+          <Link href="/signup" className="rounded-xl bg-yellow-400 px-6 py-3 font-semibold text-navy shadow-lg hover:bg-yellow-300">Create a free account</Link>
           <Link href="/login" className="rounded-xl bg-white/10 px-6 py-3 font-semibold ring-1 ring-white/20 hover:bg-white/15">Log in</Link>
         </div>
 
@@ -78,7 +78,7 @@ export default async function Landing({ searchParams }: {
         </div>
       </section>
 
-      <section className="bg-[#f6f7fb] py-16 text-slate-900">
+      <section className="bg-page py-16 text-slate-900">
         <div className="mx-auto max-w-6xl px-6">
           <h2 className="text-center text-2xl font-semibold tracking-tight">Everything about a local business, in one place</h2>
           <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

@@ -125,6 +125,12 @@ check("pattern none", M.pattern_of("sales", "Sam", "Porter"), "")
 # your own combinations from the search form (the same as web/lib/emailFinder.ts)
 check("pattern own f.l.last", M.pattern_of("s.p.porter", "Sam", "Porter"), "f.l.last")
 check("pattern own last_f", M.pattern_of("porter_s", "Sam", "Porter"), "last_f")
+check("pattern own f2l2", M.pattern_of("sapo", "Sam", "Porter"), "f2l2")
+check("pattern own f3.last", M.pattern_of("sam.porter", "Samuel", "Porter"), "f3.last")
+check("make f2l2", M.make_local("f2l2", "sam", "porter"), "sapo")
+check("make f2l2 no last", M.make_local("f2l2", "sam", ""), "")
+check("parts f2.l3", M.pattern_parts("f2.l3"), ["f2", ".", "l3"])
+check("parts f4 not a part", M.pattern_parts("f4l4"), None)
 OLD = {"first.last": "sam.porter", "first": "sam", "flast": "sporter", "firstlast": "samporter", "f.last": "s.porter",
        "first_last": "sam_porter", "firstl": "samp", "first.l": "sam.p", "last": "porter", "last.first": "porter.sam",
        "lastf": "porters", "first-last": "sam-porter", "lastfirst": "portersam"}

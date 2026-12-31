@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import PatternBuilder from "@/components/admin/PatternBuilder";
 import { MAX_PATTERNS, PATTERN_KEYS, cleanPattern, makeLocal, nameParts, patternOf } from "@/lib/emailFinder";
 
 // Find email form: which combinations (patterns) the search asks about. The 13 usual ones can be ticked off, your own
@@ -57,12 +58,12 @@ export default function FindCombos() {
   const selected = [...PATTERN_KEYS.filter((k) => !off.includes(k)), ...custom];
   const full = selected.length >= MAX_PATTERNS;
 
-  const add = () => {
+  const add = (picked?: string) => {
     const raw = text.trim().toLowerCase().split("@")[0];
-    if (!raw) return;
-    const key = cleanPattern(raw) || patternOf(raw, f, l || "smith");
+    if (!picked && !raw) return;
+    const key = picked || cleanPattern(raw) || patternOf(raw, f, l || "smith");
     if (!key) {
-      setErr(`Use first, last, f, l and . _ - (like f.l.last), or write it for ${f} ${l || "smith"} (like ${makeLocal("f.l.last", f, l || "smith")}).`);
+      setErr(`Could not read "${raw}" for ${f} ${l || "smith"}: choose the parts above instead.`);
       return;
     }
     if (PATTERN_KEYS.includes(key)) setOff(off.filter((k) => k !== key));
@@ -101,19 +102,22 @@ export default function FindCombos() {
               </div>
             ))}
           </div>
+          <div className="rounded-md bg-slate-50 p-2">
+            <PatternBuilder first={f} last={l || "smith"} action="Add" onPick={(k) => add(k)} />
+          </div>
           <div className="flex gap-1">
             <input value={text} onChange={(e) => { setText(e.target.value); setErr(""); }} autoComplete="off"
                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }}
-                   placeholder={`add: f.l.last or ${makeLocal("f.l.last", f, l || "smith")}`}
+                   placeholder={`or type an address for ${f} ${l || "smith"}: ${makeLocal("f.l.last", f, l || "smith")}`}
                    className="w-full rounded-md border border-slate-200 px-2 py-1 text-xs placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none" />
-            <button type="button" onClick={add} disabled={!text.trim()}
+            <button type="button" onClick={() => add()} disabled={!text.trim()}
                     className="rounded-md border border-slate-200 px-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
               Add
             </button>
           </div>
           {err && <p className="text-[11px] text-rose-600">{err}</p>}
           <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span>Parts: first, last, f, l · separators . _ -</span>
+            <span />
             {(off.length > 0 || custom.length > 0) && (
               <button type="button" onClick={() => { setOff([]); setCustom([]); setErr(""); }} className="underline hover:text-slate-700">
                 Reset

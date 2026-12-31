@@ -1,6 +1,68 @@
 @import "tailwindcss";
 
+/* Brand colours of the whole site: change them here.
+   - indigo-*  the premium blue: buttons, links, active tabs (the pages use the indigo-* classes)
+   - yellow-*  the accent: the logo, the menu's active item, the main call to action
+   - navy      the dark background: landing page, login panel, the Home banner
+   - page      the light page background
+   - slate-*   the greys of text, borders and light backgrounds */
+@theme {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+
+  --color-indigo-50: #eef4ff;
+  --color-indigo-100: #d9e6ff;
+  --color-indigo-200: #bcd3ff;
+  --color-indigo-300: #8eb6ff;
+  --color-indigo-400: #598dfc;
+  --color-indigo-500: #3366f5;
+  --color-indigo-600: #1f4ce0;
+  --color-indigo-700: #1a3cbc;
+  --color-indigo-800: #1b3497;
+  --color-indigo-900: #1c3177;
+  --color-indigo-950: #141f48;
+
+  --color-yellow-50: #fffbeb;
+  --color-yellow-100: #fff3c6;
+  --color-yellow-200: #ffe588;
+  --color-yellow-300: #ffd34a;
+  --color-yellow-400: #ffc21f;
+  --color-yellow-500: #f9a806;
+  --color-yellow-600: #dd8002;
+  --color-yellow-700: #b75906;
+  --color-yellow-800: #94450c;
+  --color-yellow-900: #7a390d;
+
+  /* slate-*: the site's greys (text, borders, light backgrounds), warm and quiet */
+  --color-slate-50: #fafaf9;
+  --color-slate-100: #f4f4f2;
+  --color-slate-200: #e7e7e3;
+  --color-slate-300: #d4d4ce;
+  --color-slate-400: #a3a397;
+  --color-slate-500: #77776b;
+  --color-slate-600: #535347;
+  --color-slate-700: #3d3d34;
+  --color-slate-800: #2f2f27;
+  --color-slate-900: #1c1c18;
+  --color-slate-950: #12120f;
+
+  --color-navy: #0c1a44;
+  --color-page: #fafaf9;
+
+  /* compact, light type: 13px for most text, headings not too heavy */
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-2xl: 1.375rem;
+  --text-2xl--line-height: 1.875rem;
+  --font-weight-semibold: 550;
+  --font-weight-bold: 600;
+}
+
 html,
 body {
   height: 100%;
+}
+
+::selection {
+  background: var(--color-yellow-200);
+  color: var(--color-navy);
 }

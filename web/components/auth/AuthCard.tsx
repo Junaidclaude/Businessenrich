@@ -6,10 +6,10 @@ export default function AuthCard({ title, subtitle, children, footer }: {
 }) {
   return (
     <div className="grid min-h-screen lg:grid-cols-2">
-      <aside className="relative hidden overflow-hidden bg-[#0b1430] p-10 text-white lg:flex lg:flex-col">
+      <aside className="relative hidden overflow-hidden bg-navy p-10 text-white lg:flex lg:flex-col">
         <div className="pointer-events-none absolute -left-20 top-1/3 h-80 w-80 rounded-full bg-indigo-500/30 blur-3xl" aria-hidden="true" />
         <Link href="/" className="relative flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-400 to-violet-600 text-sm font-bold">B</span>
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-yellow-400 text-sm font-extrabold text-navy">B</span>
           <span className="font-semibold">BusinessEnrich</span>
         </Link>
         <div className="relative mt-auto">
@@ -22,10 +22,10 @@ export default function AuthCard({ title, subtitle, children, footer }: {
           </ul>
         </div>
       </aside>
-      <main className="flex items-center justify-center bg-[#f6f7fb] p-6">
+      <main className="flex items-center justify-center bg-page p-6">
         <div className="w-full max-w-sm">
           <Link href="/" className="mb-6 flex items-center gap-2 lg:hidden">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-400 to-violet-600 text-sm font-bold text-white">B</span>
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-yellow-400 text-sm font-extrabold text-navy">B</span>
             <span className="font-semibold">BusinessEnrich</span>
           </Link>
           <div className="rounded-2xl border border-slate-200 bg-white p-7 shadow-sm">

@@ -51,7 +51,7 @@ export default async function Home() {
   return (
     <div className="space-y-6">
       {/* hero + search */}
-      <section className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#0b1430] via-[#16205a] to-[#3b2a8f] px-8 py-10 text-white shadow-sm">
+      <section className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-navy via-indigo-950 to-indigo-800 px-8 py-10 text-white shadow-sm">
         <div className="absolute -right-16 -top-16 h-64 w-64 rounded-full bg-indigo-400/20 blur-3xl" aria-hidden="true" />
         <p className="text-sm text-indigo-200">Welcome back{hello ? `, ${hello}` : ""}</p>
         <h1 className="mt-1 text-3xl font-semibold tracking-tight">Find local businesses and the people who run them</h1>
@@ -68,7 +68,7 @@ export default async function Home() {
             <input name="q" placeholder="Search a company name or website…" autoFocus
                    className="w-full bg-transparent py-3 text-base text-slate-900 placeholder:text-slate-400 focus:outline-none" />
           </div>
-          <button className="rounded-xl bg-indigo-500 px-5 text-sm font-semibold text-white shadow-lg hover:bg-indigo-400">Search</button>
+          <button className="rounded-xl bg-yellow-400 px-5 text-sm font-semibold text-navy shadow-lg hover:bg-yellow-300">Search</button>
         </form>
         {d && d.top_keywords.length > 0 && (
           <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">

@@ -40,7 +40,7 @@ def say(text):
 
 def env_keys():
     """the API keys the sources need, from engine/.env (only those names are read; values are never printed)"""
-    names = {k for s in SOURCES for k in load_quiet(s, "NEEDS", [])} | {"NZBN_API_BASE"}
+    names = {k for s in SOURCES for k in load_quiet(s, "NEEDS", [])} | {"NZBN_API_BASE", "LINKEDIN_DAY_MAX"}
     vals = {}
     if os.path.exists(C.ENV_FILE):
         with open(C.ENV_FILE, encoding="utf-8-sig") as fh:
@@ -114,8 +114,28 @@ def save_people(db, company_id, job_id, source, people):
     return found, added
 
 
+_COLUMNS = {}
+
+
+def has_columns(db, table, cols):
+    """the columns are there (an SQL file adds them; until it is run, what would go in them is not kept)"""
+    key = (table, tuple(cols))
+    if key not in _COLUMNS:
+        n = db.execute("""select count(*) from information_schema.columns
+                           where table_schema = 'public' and table_name = %s and column_name = any(%s)""",
+                       (table, list(cols))).fetchone()[0]
+        _COLUMNS[key] = n == len(cols)
+    return _COLUMNS[key]
+
+
 def apply_company(db, company, upd):
-    """what the source learnt about the company: its register ids, ABN, LinkedIn page"""
+    """what the source learnt about the company: its register ids, ABN, LinkedIn page, size on LinkedIn"""
+    if (upd.get("linkedin_members") or upd.get("company_size")) and \
+            has_columns(db, "businesses", ["linkedin_members", "company_size", "company_size_at"]):
+        db.execute("""update businesses set linkedin_members = coalesce(%s, linkedin_members),
+                             company_size = case when %s <> '' then %s else company_size end, company_size_at = now()
+                       where id = %s""",
+                   (upd.get("linkedin_members"), upd.get("company_size", ""), upd.get("company_size", ""), company["id"]))
     if upd.get("register_ids"):
         db.execute("update businesses set register_ids = coalesce(register_ids, '{}'::jsonb) || %s::jsonb where id = %s",
                    (json.dumps(upd["register_ids"]), company["id"]))
@@ -157,9 +177,12 @@ def release(db, job_id, text):
                    where id = %s and status = 'running'""", (text[:300], job_id))
 
 
-def run_job(db, job, ctx, deadline, pause=(0, 0)):
-    """works through the job's companies until done / stopped / out of time. Stop goes up to the caller."""
+def run_job(db, job, ctx, deadline, pause=(0, 0), rest=None, budget=None):
+    """works through the job's companies until done / stopped / out of time. Stop goes up to the caller.
+    pause = seconds (min, max) after each company the source really opened; rest = (every N companies, (min, max))
+    a longer break; budget() -> '' or why no more company may be opened now (raises Stop, the job goes on later)."""
     job_id, source, _ = job
+    opened = 0
     module = load(source)
     missing = [k for k in module.NEEDS if not ctx["env"].get(k)]
     if missing:
@@ -179,6 +202,9 @@ def run_job(db, job, ctx, deadline, pause=(0, 0)):
             finish(db, job_id, "done")
             say(f"job {job_id}: done")
             return
+        why = budget() if budget else ""
+        if why:
+            raise Stop(why)
         company = company_row(db, item[1])
         found = added = 0
         if not company:
@@ -206,7 +232,14 @@ def run_job(db, job, ctx, deadline, pause=(0, 0)):
                     f"{(company or {}).get('name', '?')}: {res['detail']}"[:300], job_id))
         say(f"job {job_id} [{source}] {(company or {}).get('name', item[1])}: {res['status']}, {found} people "
             f"({added} new) - {res['detail']}")
-        if pause[1]:
+        if res["status"] == "skipped":         # nothing was opened (no page, wrong country): no wait needed
+            continue
+        opened += 1
+        if rest and opened % rest[0] == 0:
+            wait = random.uniform(*rest[1])
+            say(f"   a break of {wait / 60:.0f} minutes after {opened} companies")
+            time.sleep(wait)
+        elif pause[1]:
             time.sleep(random.uniform(*pause))
 
 
@@ -230,6 +263,57 @@ def open_chances(cands, usable):
     return out
 
 
+def refused_of(items):
+    """the asked addresses the mail server said do not exist"""
+    return {e for e, (st, sm, rs) in items.items() if st == "invalid" or sm == "rejected" or "mailbox_not_found" in (rs or [])}
+
+
+# Find email, rule taught (a company's format taught by hand): the taught address (t) is asked first, and only when
+# the mail server refuses it are the addresses next to it asked (v: its other codes / formats, web/lib/peopleEmail.ts),
+# in a second check. Most people have the taught address: one question each instead of 6-8.
+def next_step(cands, items):
+    """-> the guesses to ask in the second check ([] = none: the taught one was not refused, or all were asked)"""
+    top = next((c for c in cands if c.get("t")), None)
+    if not top or top["e"] not in refused_of(items):
+        return []
+    if any(st == "verified" or sm == "accepted" for st, sm, _ in items.values()):
+        return []                                # another asked address worked (a public profile's)
+    return [c for c in cands if c.get("v") and not c.get("a")]
+
+
+def ask_next_step(db, fid, job_id, cands, items, more):
+    """the second check of a find: a new Email check list of `more`, the find waits for it. False = not now (50 lists
+    are waiting already: tried again on the next run)."""
+    if db.execute("select count(*) from email_verify_jobs where status = 'queued'").fetchone()[0] >= 50:
+        return False
+    refused = refused_of(items)
+    ask = {c["e"] for c in more}
+    new = []
+    for c in cands:
+        c = dict(c)
+        if c.get("a") and c["e"] in refused:
+            c["r"] = 1                       # kept: the next check's answers do not hold this one
+        if c["e"] in ask:
+            c["a"] = 1
+        new.append(c)
+    with db.transaction():
+        label = db.execute("select label from email_verify_jobs where id = %s", (job_id,)).fetchone()
+        job = db.execute(
+            """insert into email_verify_jobs (kind, label, pairs_total, step)
+               values ('emails', %s, %s, 'waiting for the email checker on the PC') returning id""",
+            (((label[0] if label else "Find") + " · next to the taught format")[:120], len(more))).fetchone()[0]
+        for pos, c in enumerate(more, 1):
+            db.execute("insert into email_verify_items (job_id, pos, email_raw, company, website) values (%s, %s, %s, '', '')",
+                       (job, pos, c["e"][:320]))
+        db.execute("""insert into email_finder_searches (job_id, domain, first_name, last_name, guess, guess_why, known, profiles)
+                      select %s, domain, first_name, last_name, guess, guess_why, known, profiles
+                        from email_finder_searches where job_id = %s""", (job, job_id))
+        db.execute("""update people_email_finds set job_id = %s, cands = %s, asked = asked + %s,
+                             detail = 'the taught address was refused: asking the ones next to it'
+                       where id = %s and status = 'checking'""", (job, json.dumps(new), len(more), fid))
+    return True
+
+
 def best_email(cands, items, marks, asked=True):
     """the person's best address -> (email, score, result, note); email '' = none.
     cands  the guesses, best first: [{e, p, s, via, a, t}] (s = the chance it is theirs when the mail server cannot
@@ -241,8 +325,7 @@ def best_email(cands, items, marks, asked=True):
     for c in cands:
         if marks.get(c["e"]) == "worked":
             return c["e"], 100, "worked", "a reply came from it, or it was marked as worked"
-    refused = {e for e, (st, sm, rs) in items.items()
-               if st == "invalid" or sm == "rejected" or "mailbox_not_found" in (rs or [])}
+    refused = refused_of(items) | {c["e"] for c in cands if c.get("r")}     # r: refused in an earlier step
     usable = [c for c in cands if marks.get(c["e"]) != "bounced" and c["e"] not in refused]
     for c in usable:
         if items.get(c["e"], ("",))[0] == "verified":
@@ -296,7 +379,7 @@ def finish_emails(db):
     if not db.execute("select to_regclass('public.people_email_finds') is not null").fetchone()[0]:
         return 0
     rows = db.execute("""
-        select f.id, f.person_id, f.job_id, f.rule, f.cands, coalesce(p.name, '')
+        select f.id, f.person_id, f.job_id, f.rule, f.cands, coalesce(p.name, ''), coalesce(j.status, ''), f.status
           from people_email_finds f
           left join email_verify_jobs j on j.id = f.job_id
           left join people p on p.id = f.person_id
@@ -304,7 +387,7 @@ def finish_emails(db):
             or (f.status = 'done' and f.job_id is not null and f.done_at > now() - interval '60 days'
                 and exists (select 1 from email_finder_feedback fb where fb.job_id = f.job_id and fb.created_at > f.done_at))
          order by f.id limit 200""").fetchall()
-    for fid, person_id, job_id, rule, cands, name in rows:
+    for fid, person_id, job_id, rule, cands, name, jstatus, fstatus in rows:
         items, marks = {}, {}
         if job_id:
             for email, raw, st, sm, rs in db.execute(
@@ -317,10 +400,58 @@ def finish_emails(db):
                     marks.pop(email.lower(), None)
                 else:
                     marks[email.lower()] = outcome
+        more = next_step(cands or [], items) if rule == "taught" and jstatus == "done" and fstatus == "checking" else []
+        if more:
+            if ask_next_step(db, fid, job_id, cands or [], items, more):
+                say(f"find email {fid}: {name}: the taught address was refused, asking {len(more)} next to it")
+            continue
         email, score, result, note = best_email(cands or [], items, marks, asked=rule != "accept_all_known")
         save_email(db, fid, person_id, email, score, result, note)
         say(f"find email {fid}: {name}: {result}" + (f" {email} ({score})" if email else ""))
     return len(rows)
+
+
+# a domain whose mail server refused every address of this many people (30 days) and accepted none: the waiting checks
+# of its other people stop (the company uses another address format or domain; asking more only looks like probing)
+DOMAIN_REFUSED = 3
+
+
+def stop_refusing_domains(db):
+    """-> people whose waiting check was stopped because their domain refused everyone before them"""
+    if not db.execute("select to_regclass('public.people_email_finds') is not null").fetchone()[0]:
+        return 0
+    # people refused before a format was taught (Find email > Teach the format) were asked other formats: not counted
+    taught = ("""and not exists (select 1 from email_formats t where (t.domain = f.domain or t.mail_domain = f.domain)
+                                                      and t.updated_at > f.done_at)"""
+              if db.execute("select to_regclass('public.email_formats') is not null").fetchone()[0] else "")
+    rows = db.execute(f"""
+        select f.domain, count(distinct f.person_id)
+          from people_email_finds f
+         where f.status = 'done' and f.result = 'not_found' and f.domain <> ''
+           and f.done_at > now() - interval '30 days' {taught}
+           and exists (select 1 from people_email_finds o join email_verify_jobs j on j.id = o.job_id
+                        where o.domain = f.domain and o.status = 'checking' and j.status = 'queued')
+         group by f.domain
+        having count(distinct f.person_id) >= %s
+           and not exists (select 1 from email_verify_items i
+                            where i.domain = f.domain and i.smtp_result in ('accepted', 'catch_all')
+                              and i.checked_at > now() - interval '30 days')""", (DOMAIN_REFUSED,)).fetchall()
+    stopped = 0
+    for domain, n in rows:
+        jobs = [j for (j,) in db.execute(
+            """update email_verify_jobs j set status = 'stopped', finished_at = now(),
+                      step = 'cancelled: the domain refused every address of the people before'
+                 from people_email_finds f
+                where f.job_id = j.id and f.domain = %s and f.status = 'checking' and j.status = 'queued'
+            returning j.id""", (domain,)).fetchall()]
+        if jobs:
+            db.execute("""update people_email_finds set status = 'skipped', done_at = now(), detail = %s
+                           where domain = %s and status = 'checking' and job_id = any(%s)""",
+                       (f"not asked: {domain} refused every address of {n} people before (the company may use "
+                        f"another address format or domain)", domain, jobs))
+            stopped += len(jobs)
+            say(f"find email: {domain} refused {n} people: {len(jobs)} waiting checks stopped")
+    return stopped
 
 
 SERVER_SOURCES = [s for s in SOURCES if load_quiet(s, "RUNS_ON", "") == "server"]
@@ -329,6 +460,7 @@ SERVER_SOURCES = [s for s in SOURCES if load_quiet(s, "RUNS_ON", "") == "server"
 def serve(for_seconds):
     db = run_sql.connect()
     try:                                       # Find email answers first (quick), then the people searches
+        stop_refusing_domains(db)
         finish_emails(db)
     except Exception as e:  # noqa: BLE001 - must not stop the people searches
         say(f"find email: could not save the answers: {type(e).__name__}: {str(e)[:200]}")
@@ -367,10 +499,38 @@ def open_chrome():
     return driver
 
 
+# LinkedIn limits what one account may look at; going slowly and stopping early keeps the account safe:
+LINKEDIN_DAY_MAX = 20            # companies opened in 24 hours (engine/.env LINKEDIN_DAY_MAX may set it lower / higher)
+LINKEDIN_PAUSE = (60, 120)       # seconds between two companies
+LINKEDIN_REST = (5, (240, 480))  # after every 5 companies a break of 4..8 minutes
+
+
+def linkedin_today(db):
+    """LinkedIn companies opened in the last 24 hours (skipped ones were not opened)"""
+    return db.execute("""select count(*) from people_find_items i join people_find_jobs j on j.id = i.job_id
+                          where j.source = 'linkedin' and i.status in ('done', 'failed')
+                            and i.done_at > now() - interval '24 hours'""").fetchone()[0]
+
+
 def linkedin_queue():
     db = run_sql.connect()
+    env = env_keys()
+    try:
+        day_max = max(1, int(env.get("LINKEDIN_DAY_MAX") or LINKEDIN_DAY_MAX))
+    except ValueError:
+        day_max = LINKEDIN_DAY_MAX
+    done = linkedin_today(db)
+    if done >= day_max:
+        say(f"{done} LinkedIn companies were opened in the last 24 hours (limit {day_max}): try again tomorrow")
+        return
+    say(f"LinkedIn: {done} of {day_max} companies opened in the last 24 hours; one company every 1-2 minutes")
+
+    def budget():
+        n = linkedin_today(db)
+        return f"{n} companies opened in 24 hours (limit {day_max}): goes on at the next LinkedIn run" if n >= day_max else ""
+
     driver = open_chrome()
-    ctx = {"env": env_keys(), "driver": driver}
+    ctx = {"env": env, "driver": driver}
     try:
         while True:
             job = claim(db, ["linkedin"])
@@ -378,7 +538,7 @@ def linkedin_queue():
                 say("no LinkedIn search waiting (start one on Admin > People finder)")
                 return
             try:
-                run_job(db, job, ctx, time.time() + 10 ** 9, pause=(5, 10))
+                run_job(db, job, ctx, time.time() + 10 ** 9, pause=LINKEDIN_PAUSE, rest=LINKEDIN_REST, budget=budget)
             except Stop as e:
                 release(db, job[0], str(e))
                 say(f"STOPPED: {e}")
@@ -398,6 +558,9 @@ def linkedin_excel(path, out):
     wb = openpyxl.load_workbook(path, read_only=True)
     rows = [r for r in wb.active.iter_rows(min_row=2, values_only=True) if r and (r[0] or (len(r) > 1 and r[1]))]
     say(f"{len(rows)} companies in {path}")
+    if len(rows) > LINKEDIN_DAY_MAX:
+        say(f"only the first {LINKEDIN_DAY_MAX} are read today (LinkedIn limit); run again tomorrow for the rest")
+        rows = rows[:LINKEDIN_DAY_MAX]
     driver = open_chrome()
     ctx = {"env": {}, "driver": driver}
     out_rows = []
@@ -425,7 +588,7 @@ def linkedin_excel(path, out):
                     out_rows.append([site, li, src, "", "", "", "", "", f"{res['status']}: {res['detail']}"])
                 say(f"[{n}/{len(rows)}] {site or li} {src}: {len(good)} people - {res['detail']}")
             if n < len(rows):
-                time.sleep(random.uniform(5, 10))
+                time.sleep(random.uniform(*LINKEDIN_PAUSE))
     finally:
         driver.quit()
         wbo = openpyxl.Workbook()
@@ -515,7 +678,8 @@ def main():
     if a.check:
         check()
     elif a.emails:
-        print(f"{finish_emails(run_sql.connect())} saved")
+        db = run_sql.connect()
+        print(f"{stop_refusing_domains(db)} stopped (domain refused everyone), {finish_emails(db)} saved")
     elif a.serve:
         serve(a.for_seconds)
     elif a.linkedin and a.excel:

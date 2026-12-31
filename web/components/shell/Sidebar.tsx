@@ -55,16 +55,17 @@ function NavItem({ item, active }: { item: Item; active: boolean }) {
   const base = "flex items-center gap-3 rounded-md px-3 py-2 text-sm";
   if (item.soon) {
     return (
-      <span className={`${base} cursor-default text-slate-500`} title="coming in a later phase">
+      <span className={`${base} cursor-default text-slate-400`} title="coming in a later phase">
         <Icon name={item.icon} /> {item.label}
-        <span className="ml-auto rounded bg-white/5 px-1.5 text-[10px] uppercase tracking-wide text-slate-500">soon</span>
+        <span className="ml-auto rounded bg-slate-100 px-1.5 text-[10px] uppercase tracking-wide text-slate-400">soon</span>
       </span>
     );
   }
   return (
-    <Link href={item.href}
-          className={`${base} ${active ? "bg-indigo-500/15 font-medium text-white ring-1 ring-indigo-400/30" : "text-slate-300 hover:bg-white/5 hover:text-white"}`}>
-      <Icon name={item.icon} className={`h-4 w-4 ${active ? "text-indigo-300" : ""}`} /> {item.label}
+    <Link href={item.href} aria-current={active ? "page" : undefined}
+          className={`${base} relative ${active ? "bg-slate-100 font-medium text-slate-900" : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"}`}>
+      {active && <span className="absolute inset-y-1.5 left-0 w-1 rounded-r bg-yellow-400" aria-hidden="true" />}
+      <Icon name={item.icon} className={`h-4 w-4 ${active ? "text-slate-900" : "text-slate-500"}`} /> {item.label}
     </Link>
   );
 }
@@ -73,29 +74,29 @@ export default function Sidebar({ email, admin }: { email: string; admin: boolea
   const path = usePathname() ?? "";
   const isActive = (href: string) => path === href || path.startsWith(href + "/");
   return (
-    <aside className="fixed inset-y-0 left-0 z-40 flex w-60 flex-col bg-[#0b1430] text-slate-200">
+    <aside className="fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-slate-200 bg-white text-slate-700">
       <Link href="/home" className="flex items-center gap-2 px-5 py-5">
-        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-400 to-violet-600 text-sm font-bold text-white">B</span>
+        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-yellow-400 text-sm font-extrabold text-navy">B</span>
         <span>
-          <span className="block text-sm font-semibold text-white">BusinessEnrich</span>
-          <span className="block text-[11px] text-slate-400">local business data</span>
+          <span className="block text-sm font-semibold text-slate-900">BusinessEnrich</span>
+          <span className="block text-[11px] text-slate-500">local business data</span>
         </span>
       </Link>
       <nav className="flex-1 space-y-6 overflow-y-auto px-3 pb-4">
         <div>
-          <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Workspace</div>
+          <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Workspace</div>
           <div className="space-y-0.5">{WORKSPACE.map((i) => <NavItem key={i.href} item={i} active={isActive(i.href)} />)}</div>
         </div>
         {admin && (
           <div>
-            <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Admin</div>
+            <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Admin</div>
             <div className="space-y-0.5">{ADMIN.map((i) => <NavItem key={i.href} item={i} active={isActive(i.href)} />)}</div>
           </div>
         )}
       </nav>
-      <form action={signOut} className="border-t border-white/10 px-4 py-3">
-        <Link href="/account" className="block truncate text-xs text-slate-400 hover:text-white" title={`${email} · my account`}>{email}</Link>
-        <button className="mt-1 text-xs text-slate-300 hover:text-white">Sign out →</button>
+      <form action={signOut} className="border-t border-slate-200 px-4 py-3">
+        <Link href="/account" className="block truncate text-xs text-slate-500 hover:text-slate-900" title={`${email} · my account`}>{email}</Link>
+        <button className="mt-1 text-xs text-slate-600 hover:text-slate-900">Sign out →</button>
       </form>
     </aside>
   );

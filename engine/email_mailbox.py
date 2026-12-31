@@ -70,11 +70,12 @@ def hide(text, s):
 
 # --- the find patterns (same as web/lib/emailFinder.ts) ----------------------------------------------------------------
 
-# a pattern is written with the parts first, last, f, l and the separators . _ - ("f.l.last"); the 13 usual ones are
-# tried first, then any other combination (the search form can add its own)
+# a pattern is written with the parts first, last, f, l, f2 / f3 / l2 / l3 (the first 2 or 3 letters) and the
+# separators . _ - ("f.l.last", "f2l2"); the 13 usual ones are tried first, then any other combination (the search
+# form can add its own; web/lib/emailFinder.ts is the same)
 PATTERN_KEYS = ["first.last", "first", "flast", "firstlast", "f.last", "first_last", "firstl", "first.l", "last",
                 "last.first", "lastf", "first-last", "lastfirst"]
-PART = re.compile(r"first|last|f|l|[._-]")
+PART = re.compile(r"first|last|f[23]?|l[23]?|[._-]")
 SEP = {".", "_", "-"}
 
 
@@ -94,15 +95,16 @@ def pattern_parts(key):
 
 def make_local(key, f, l):
     parts = pattern_parts(key)
-    if not parts or not f or (not l and any(t in ("last", "l") for t in parts)):
+    if not parts or not f or (not l and any(t[0] == "l" for t in parts)):
         return ""
-    val = {"first": f, "last": l, "f": f[:1], "l": l[:1]}
-    return "".join(val.get(t, t) for t in parts)[:64]
+    val = {"first": f, "last": l}
+    return "".join(val.get(t) or (t if t in SEP else (f if t[0] == "f" else l)[:int(t[1:] or 1)]) for t in parts)[:64]
 
 
 def any_pattern(local, f, l):
     """any pattern (up to 4 name parts) that makes local from f / l, simplest first ('' = none)"""
     vals = [("first", f), ("last", l), ("f", f[:1]), ("l", l[:1])]
+    vals += [(k + str(n), v[:n] if len(v) > n else "") for n in (2, 3) for k, v in (("f", f), ("l", l))]
 
     def walk(rest, names, prev):
         if not rest:
