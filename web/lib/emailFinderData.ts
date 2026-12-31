@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   PATTERN_KEYS, candidates, cleanPattern, domainGuess, domainWeights, orderPatterns, patternOf, shapeOf, siteEmails, type Candidate,
-  type Known,
+  type Known, type SavedFormat,
 } from "./emailFinder";
 
 type Search = { job_id: number; domain: string; first_name: string; last_name: string; known?: Known[] | null };
@@ -109,6 +109,15 @@ export async function publicProfiles(emails: string[]): Promise<{ hits: Map<stri
 
 /** verified = an address in it is known to work (marked by hand) */
 export type Format = { pattern: string; mail_domain: string; verified: boolean };
+
+/** the formats saved in Company email formats (turned-off ones left out), for Known rules (PatternBuilder) */
+export async function savedFormats(sb: SupabaseClient): Promise<SavedFormat[]> {
+  const { data, error } = await sb.from("email_formats").select("*").order("updated_at", { ascending: false }).limit(200);
+  if (error) return [];
+  return ((data ?? []) as unknown as (SavedFormat & { active?: boolean })[])
+    .filter((r) => r.active !== false && cleanPattern(r.pattern))
+    .map((r) => ({ pattern: cleanPattern(r.pattern), domain: r.domain, verified: !!r.verified }));
+}
 
 /** the company's address format taught by hand (engine/sql/people_find_4.sql email_formats); null = none taught, or
  *  the table is not there yet. domain = the website's domain or the addresses' domain. */

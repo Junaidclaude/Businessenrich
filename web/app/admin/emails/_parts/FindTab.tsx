@@ -4,7 +4,7 @@ import AutoRefresh from "@/components/admin/AutoRefresh";
 import SubmitButton from "@/components/admin/SubmitButton";
 import { ITEM_SELECT, JOB_SELECT, mainReason, type VerifyItem, type VerifyJob } from "@/lib/emailCheck";
 import { FIND_PREFIX, guessScores, patternExample, patternOf, type Known } from "@/lib/emailFinder";
-import { globalWeights, type ProfileCheck, type ProfileChecks } from "@/lib/emailFinderData";
+import { globalWeights, savedFormats, type ProfileCheck, type ProfileChecks } from "@/lib/emailFinderData";
 import { findEmail, markFind } from "../actions";
 import FindCombos from "./FindCombos";
 import { Bar, JobPill, OfflineNote, ReasonChip, StatusBadge, btnPrimary, card, input, label, n, one, td, th, when } from "./ui";
@@ -230,10 +230,11 @@ function MarkButtons({ job, email, pattern, m }: { job: number; email: string; p
 
 export default async function FindTab({ supabase, sp, online }: { supabase: SupabaseClient; sp: SP; online: boolean }) {
   const jobId = Number(one(sp.job)) || 0;
-  const [{ data: recent }, jobRes, itemRes] = await Promise.all([
+  const [{ data: recent }, jobRes, itemRes, saved] = await Promise.all([
     supabase.from("email_verify_jobs").select(JOB_SELECT).like("label", `${FIND_PREFIX}%`).order("id", { ascending: false }).limit(15),
     jobId ? supabase.from("email_verify_jobs").select(JOB_SELECT).eq("id", jobId).maybeSingle() : Promise.resolve({ data: null }),
     jobId ? supabase.from("email_verify_items").select(ITEM_SELECT).eq("job_id", jobId).order("pos") : Promise.resolve({ data: [] }),
+    savedFormats(supabase),
   ]);
   const job = (jobRes.data ?? null) as unknown as VerifyJob | null;
   const items = (itemRes.data ?? []) as unknown as VerifyItem[];
@@ -276,7 +277,7 @@ export default async function FindTab({ supabase, sp, online }: { supabase: Supa
               <input name="last" className={input} placeholder="Smith" autoComplete="off" />
             </label>
           </div>
-          <FindCombos />
+          <FindCombos saved={saved} />
           <SubmitButton className={`${btnPrimary} w-full`} pendingText="Reading the website…">Find email</SubmitButton>
           <p className="text-[11px] text-slate-400">Asked 5 per connection. Use it by hand: the checker&apos;s IP is shared.</p>
         </form>

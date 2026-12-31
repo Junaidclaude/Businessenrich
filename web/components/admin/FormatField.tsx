@@ -21,7 +21,7 @@ export default function FormatField({ className }: { className: string }) {
       </div>
       {build && (
         <div className="rounded-md border border-slate-200 bg-slate-50 p-2 normal-case tracking-normal">
-          <PatternBuilder action="Use" onPick={(k) => { setValue(k); setBuild(false); }} />
+          <PatternBuilder action="Use" modes={["parts", "known"]} onPick={(k) => { setValue(k); setBuild(false); }} />
         </div>
       )}
     </div>

@@ -130,7 +130,11 @@ check("pattern own f3.last", M.pattern_of("sam.porter", "Samuel", "Porter"), "f3
 check("make f2l2", M.make_local("f2l2", "sam", "porter"), "sapo")
 check("make f2l2 no last", M.make_local("f2l2", "sam", ""), "")
 check("parts f2.l3", M.pattern_parts("f2.l3"), ["f2", ".", "l3"])
-check("parts f4 not a part", M.pattern_parts("f4l4"), None)
+check("parts f4l4", M.pattern_parts("f4l4"), ["f4", "l4"])
+check("parts f0 not a part", M.pattern_parts("f0"), None)
+check("parts f1 -> f", M.pattern_parts("f1.le1"), ["f", ".", "le"])
+check("pattern from the end", M.pattern_of("sa.rter", "Sam", "Porter"), "f2.le4")
+check("make from the end", M.make_local("f2.le4", "sam", "porter"), "sa.rter")
 OLD = {"first.last": "sam.porter", "first": "sam", "flast": "sporter", "firstlast": "samporter", "f.last": "s.porter",
        "first_last": "sam_porter", "firstl": "samp", "first.l": "sam.p", "last": "porter", "last.first": "porter.sam",
        "lastf": "porters", "first-last": "sam-porter", "lastfirst": "portersam"}

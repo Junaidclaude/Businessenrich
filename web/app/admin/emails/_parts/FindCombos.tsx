@@ -2,22 +2,24 @@
 
 import { useEffect, useRef, useState } from "react";
 import PatternBuilder from "@/components/admin/PatternBuilder";
-import { MAX_PATTERNS, PATTERN_KEYS, cleanPattern, makeLocal, nameParts, patternOf } from "@/lib/emailFinder";
+import { MAX_PATTERNS, PATTERN_KEYS, type SavedFormat, cleanPattern, describePattern, makeLocal, nameParts, patternOf } from "@/lib/emailFinder";
 
 // Find email form: which combinations (patterns) the search asks about. The 13 usual ones can be ticked off, your own
-// can be added ("f.l.last", or an example such as "s.p.porter" for the name typed above). Kept in this browser
+// can be added: typed (f2_le2, or an address written for the example name), or with the helper (PatternBuilder: choose
+// the parts, a known rule, or read it from an address you know; closed until opened). Kept in this browser
 // (localStorage) for the next searches; sent to findEmail as one hidden field (combos).
 
 const STORE = "businessenrich.find.combos.v1";
 type Saved = { off: string[]; custom: string[] };
 
-export default function FindCombos() {
+export default function FindCombos({ saved = [] }: { saved?: SavedFormat[] }) {
   const box = useRef<HTMLDivElement>(null);
   const [off, setOff] = useState<string[]>([]);
   const [custom, setCustom] = useState<string[]>([]);
   const [name, setName] = useState<[string, string]>(["", ""]);
-  const [text, setText] = useState("");
   const [err, setErr] = useState("");
+  const [text, setText] = useState("");
+  const [helper, setHelper] = useState(false);
   const [loaded, setLoaded] = useState(false);
 
   // the saved choice of this browser
@@ -58,21 +60,17 @@ export default function FindCombos() {
   const selected = [...PATTERN_KEYS.filter((k) => !off.includes(k)), ...custom];
   const full = selected.length >= MAX_PATTERNS;
 
-  const add = (picked?: string) => {
-    const raw = text.trim().toLowerCase().split("@")[0];
-    if (!picked && !raw) return;
-    const key = picked || cleanPattern(raw) || patternOf(raw, f, l || "smith");
-    if (!key) {
-      setErr(`Could not read "${raw}" for ${f} ${l || "smith"}: choose the parts above instead.`);
-      return;
-    }
+  const add = (key: string) => {
     if (PATTERN_KEYS.includes(key)) setOff(off.filter((k) => k !== key));
     else if (custom.includes(key)) { setErr(`${key} is already in the list.`); return; }
     else if (full) { setErr(`At most ${MAX_PATTERNS} combinations in one search.`); return; }
     else setCustom([...custom, key]);
-    setText("");
     setErr("");
+    setText("");
   };
+  // what is typed: a format (f2_le2) or an address written for the example name (ja_th)
+  const raw = text.trim().toLowerCase().split("@")[0];
+  const typedKey = raw ? cleanPattern(raw) || patternOf(raw, f, l || "smith") : "";
 
   const row = "flex items-center gap-2 text-xs";
   return (
@@ -97,24 +95,33 @@ export default function FindCombos() {
               <div key={k} className={row}>
                 <button type="button" title="remove" onClick={() => setCustom(custom.filter((x) => x !== k))}
                         className="w-[13px] text-center leading-none text-slate-400 hover:text-rose-600">×</button>
-                <span className="w-20 text-indigo-700">{k}</span>
+                <span className="w-20 truncate font-mono text-indigo-700" title={describePattern(k)}>{k}</span>
                 <span className="truncate font-mono text-slate-400">{example(k)}</span>
               </div>
             ))}
           </div>
-          <div className="rounded-md bg-slate-50 p-2">
-            <PatternBuilder first={f} last={l || "smith"} action="Add" onPick={(k) => add(k)} />
-          </div>
           <div className="flex gap-1">
-            <input value={text} onChange={(e) => { setText(e.target.value); setErr(""); }} autoComplete="off"
-                   onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }}
-                   placeholder={`or type an address for ${f} ${l || "smith"}: ${makeLocal("f.l.last", f, l || "smith")}`}
-                   className="w-full rounded-md border border-slate-200 px-2 py-1 text-xs placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none" />
-            <button type="button" onClick={() => add()} disabled={!text.trim()}
-                    className="rounded-md border border-slate-200 px-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-              Add
-            </button>
+            <input value={text} onChange={(e) => { setText(e.target.value); setErr(""); }} autoComplete="off" spellCheck={false}
+                   onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (typedKey) add(typedKey); } }}
+                   placeholder="type a format: f2_le2, first.l3" aria-label="type a format"
+                   className="w-full rounded-md border border-slate-200 px-2 py-1 font-mono text-xs placeholder:font-sans placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none" />
+            <button type="button" onClick={() => typedKey && add(typedKey)} disabled={!typedKey}
+                    className="rounded-md bg-slate-800 px-2.5 text-xs font-semibold text-white hover:bg-slate-900 disabled:opacity-40">Add</button>
           </div>
+          {raw && (
+            <p className="text-[11px]">
+              {typedKey ? <><span className="font-mono text-slate-800">{example(typedKey)}@</span> <span className="text-slate-500">{describePattern(typedKey)}</span></>
+                        : <span className="text-rose-600">Not a format. Parts: first, last, f2 (first 2 letters), fe2 (last 2 letters), l3, le3 … and . _ -</span>}
+            </p>
+          )}
+          <button type="button" onClick={() => setHelper(!helper)} className="text-[11px] text-indigo-700 hover:underline">
+            {helper ? "Close the helper" : "Help me make one: choose parts, known rules, from an address"}
+          </button>
+          {helper && (
+            <div className="rounded-md bg-slate-50 p-2">
+              <PatternBuilder first={f} last={l || "smith"} action="Add" saved={saved} exclude={selected} onPick={add} />
+            </div>
+          )}
           {err && <p className="text-[11px] text-rose-600">{err}</p>}
           <div className="flex items-center justify-between text-[11px] text-slate-400">
             <span />

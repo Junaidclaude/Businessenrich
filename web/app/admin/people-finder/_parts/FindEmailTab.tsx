@@ -302,7 +302,8 @@ export default async function FindEmailTab({ supabase, sp }: { supabase: Supabas
 
       <div className="min-w-0 space-y-4">
         {batch && <BatchDetail batch={batch} finds={finds} jobs={jobs} />}
-        <EmailStartBar action={findPeopleEmails} query={emailPickQuery(f)} total={total} view={f.view} />
+        <EmailStartBar action={findPeopleEmails} query={emailPickQuery(f)} total={total} view={f.view}
+                       saved={formats.filter((t) => t.active !== false).map((t) => ({ pattern: t.pattern, domain: t.domain, verified: !!t.verified }))} />
         <div className={card}>
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
             <h2 className="text-sm font-semibold text-slate-900"><b>{total.toLocaleString()}</b> <span className="font-normal text-slate-600">{noun}</span></h2>

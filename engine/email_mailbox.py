@@ -70,12 +70,12 @@ def hide(text, s):
 
 # --- the find patterns (same as web/lib/emailFinder.ts) ----------------------------------------------------------------
 
-# a pattern is written with the parts first, last, f, l, f2 / f3 / l2 / l3 (the first 2 or 3 letters) and the
-# separators . _ - ("f.l.last", "f2l2"); the 13 usual ones are tried first, then any other combination (the search
-# form can add its own; web/lib/emailFinder.ts is the same)
+# a pattern is written with the parts first / last (the whole name), f / l (its first letter), f3 / l2 (its first
+# letters, any number), fe / le3 (its last letters) and the separators . _ - ("f.l.last", "f2l2", "f2.le4"); the 13
+# usual ones are tried first, then any other combination (web/lib/emailFinder.ts is the same)
 PATTERN_KEYS = ["first.last", "first", "flast", "firstlast", "f.last", "first_last", "firstl", "first.l", "last",
                 "last.first", "lastf", "first-last", "lastfirst"]
-PART = re.compile(r"first|last|f[23]?|l[23]?|[._-]")
+PART = re.compile(r"first|last|[fl]e?\d{0,2}|[._-]")
 SEP = {".", "_", "-"}
 
 
@@ -86,8 +86,13 @@ def pattern_parts(key):
         m = PART.match(s)
         if not m:
             return None
-        out.append(m.group(0))
-        s = s[m.end():]
+        t, s = m.group(0), s[m.end():]
+        if t not in SEP and t not in ("first", "last"):
+            n = int(t.lstrip("fle") or 1)
+            if not 1 <= n <= 20:
+                return None
+            t = t[0] + ("e" if t[1:2] == "e" else "") + ("" if n == 1 else str(n))     # f1 -> f, le1 -> le
+        out.append(t)
     names = sum(t not in SEP for t in out)
     sep_ok = all(t not in SEP or (0 < i < len(out) - 1 and out[i + 1] not in SEP) for i, t in enumerate(out))
     return out if 1 <= names <= 4 and sep_ok and len(key) <= 20 else None
@@ -97,31 +102,42 @@ def make_local(key, f, l):
     parts = pattern_parts(key)
     if not parts or not f or (not l and any(t[0] == "l" for t in parts)):
         return ""
-    val = {"first": f, "last": l}
-    return "".join(val.get(t) or (t if t in SEP else (f if t[0] == "f" else l)[:int(t[1:] or 1)]) for t in parts)[:64]
+    return "".join(take(t, f, l) for t in parts)[:64]
+
+
+def take(t, f, l):
+    """the letters a part takes: first / last whole, f3 the first 3 of the first name, le2 the last 2 of the last"""
+    if t in SEP:
+        return t
+    if t in ("first", "last"):
+        return f if t == "first" else l
+    w, n = (f if t[0] == "f" else l), int(t.lstrip("fle") or 1)
+    return w[-n:] if t[1:2] == "e" else w[:n]
 
 
 def any_pattern(local, f, l):
     """any pattern (up to 4 name parts) that makes local from f / l, simplest first ('' = none)"""
     vals = [("first", f), ("last", l), ("f", f[:1]), ("l", l[:1])]
-    vals += [(k + str(n), v[:n] if len(v) > n else "") for n in (2, 3) for k, v in (("f", f), ("l", l))]
+    vals += [(k + str(n), v[:n]) for n in range(2, 9) for k, v in (("f", f), ("l", l)) if len(v) > n]
+    vals += [(k + "e" + ("" if n == 1 else str(n)), v[-n:]) for n in range(1, 9) for k, v in (("f", f), ("l", l)) if len(v) > n]
 
-    def walk(rest, names, prev):
+    def walk(rest, names, prev, most):
         if not rest:
             return "" if names else None
-        if names < 4:
+        if names < most:
             for k, v in vals:
                 if v and rest.startswith(v):
-                    tail = walk(rest[len(v):], names + 1, k)
+                    tail = walk(rest[len(v):], names + 1, k, most)
                     if tail is not None:
                         return k + tail
         if names and prev not in SEP and rest[0] in SEP:
-            tail = walk(rest[1:], names, rest[0])
+            tail = walk(rest[1:], names, rest[0], most)
             if tail:
                 return rest[0] + tail
         return None
 
-    return walk(local, 0, "") or ""
+    # the fewest parts first: "rter" of Porter is le4, not le + le3
+    return next((p for most in range(1, 5) if (p := walk(local, 0, "", most))), "")
 
 
 def name_parts(name):

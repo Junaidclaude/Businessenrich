@@ -166,8 +166,8 @@ check("email: second check finds one", P.best_email(_c2, {"saps@porter.example":
       ("saps@porter.example", 99, "verified"))
 check("email: all refused over two checks", P.best_email(_c2, {"saps@porter.example": _no, "sapr@porter.example": _no}, {})[2],
       "not_found")
-check("email: the refused taught one is no guess",
-      P.best_email(_c2, {"saps@porter.example": ("unknown", "not_probed", []), "sapr@porter.example": _no}, {})[0],
-      "")
+check("email: the refused taught one is no guess, the silent ones are no answer",
+      P.best_email(_c2, {"saps@porter.example": ("unknown", "not_probed", []), "sapr@porter.example": _no}, {})[:3],
+      ("", 0, "no_answer"))
 
 print("ALL TESTS PASSED" if not bad else f"{bad} FAILED")

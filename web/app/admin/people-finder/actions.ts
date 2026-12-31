@@ -325,8 +325,9 @@ export async function findFormatEmails(fd: FormData): Promise<void> {
     const [found, busy, done] = await Promise.all([
       sel.order("id").limit(2000),
       supabase.from("people_email_finds").select("person_id").eq("status", "checking").limit(2000),
-      // searched with this same format before (its address is the taught one, t) in the last 30 days
-      supabase.from("people_email_finds").select("person_id").eq("rule", "taught")
+      // searched with this same format before (its address is the taught one, t) in the last 30 days, with an answer
+      // (one the mail server did not answer is searched again)
+      supabase.from("people_email_finds").select("person_id").eq("rule", "taught").neq("result", "no_answer")
         .contains("cands", JSON.stringify([{ p: row.pattern, t: 1 }])).gte("created_at", new Date(Date.now() - 30 * 86_400_000).toISOString()).limit(2000),
     ]);
     if (found.error) throw new Error(found.error.message);

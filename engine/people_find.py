@@ -342,6 +342,12 @@ def best_email(cands, items, marks, asked=True):
     chance = open_chances(cands, usable)
     guesses = [c for c in usable if chance[c["e"]] > 0]
     if not guesses:
+        # asked but not answered (the mail server stopped answering for a while): no answer yet, not "not found",
+        # so the person is searched again later
+        silent = [c for c in usable if c.get("a")]
+        if asked and silent:
+            return "", 0, "no_answer", (f"the mail server did not answer {len(silent)} address"
+                                        f"{'es' if len(silent) > 1 else ''}: search again later")
         return "", 0, "not_found", "no guess is left"
     best = max(guesses, key=lambda c: chance[c["e"]])          # the first of the highest
     accept_all = not asked or any(sm == "catch_all" or "accept_all" in (rs or []) for (_, sm, rs) in items.values())

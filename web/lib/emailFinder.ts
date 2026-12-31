@@ -37,18 +37,47 @@ export function nameParts(name: string): string[] {
 }
 
 /** the patterns in the fixed order (used when nothing better is known). A pattern is written with the parts first,
- *  last, f (first letter of the first name), l (first letter of the last name), f2 / f3 / l2 / l3 (the first 2 or 3
- *  letters) and the separators . _ - : any such combination works ("f.l.last", "last_f", "f2l2"), so the person
- *  searching can add their own (FindCombos). */
+ *  last (the whole name), f / l (its first letter), f3 / l2 (its first 3 / 2 letters, any number), fe / le3 (its
+ *  last letter / last 3 letters) and the separators . _ - : any such combination works ("f.l.last", "last_f",
+ *  "f2l2", "f2.le4" = ja.mith), so the person searching can add their own (FindCombos, PatternBuilder). */
 export const PATTERN_KEYS = [
   "first.last", "first", "flast", "firstlast", "f.last", "first_last", "firstl", "first.l", "last", "last.first", "lastf",
   "first-last", "lastfirst",
 ];
+/** formats seen at companies, to choose from (PatternBuilder > Known rules): the usual ones, then rarer ones */
+export const KNOWN_RULES = [
+  ...PATTERN_KEYS, "f_last", "f-last", "first_l", "l.first", "lfirst", "last_first", "last.f", "fl", "f.l.last", "f2l2", "f3l3",
+  "first.l2", "f2last",
+];
+/** a format saved for a company (Company email formats), offered under Known rules */
+export type SavedFormat = { pattern: string; domain: string; verified: boolean };
+
+/** most name parts in one format */
+export const MAX_PARTS = 4;
 /** most patterns in one search (each one is an address the mail server is asked about) */
 export const MAX_PATTERNS = 20;
 
-const PART = /^(first|last|f[23]?|l[23]?|[._-])/;
+const PART = /^(first|last|[fl]e?\d{0,2}|[._-])/;
 const SEP = new Set([".", "_", "-"]);
+
+/** one part of a pattern: which name, letters from the end or the start, how many (0 = the whole name) */
+export type Part = { name: "f" | "l"; end: boolean; n: number };
+
+/** "le3" -> { name: l, end, n: 3 }; "first" -> n 0; null = a separator */
+export function partOf(t: string): Part | null {
+  if (t === "first" || t === "last") return { name: t[0] as "f" | "l", end: false, n: 0 };
+  const m = /^([fl])(e?)(\d*)$/.exec(t);
+  return m ? { name: m[1] as "f" | "l", end: m[2] === "e", n: Number(m[3] || 1) } : null;
+}
+
+/** the part written the standard way: { f, start, 1 } -> "f", { l, end, 3 } -> "le3", n 0 -> "first" / "last" */
+export function partKey(p: Part): string {
+  if (!p.n) return p.name === "f" ? "first" : "last";
+  return p.name + (p.end ? "e" : "") + (p.n === 1 ? "" : String(p.n));
+}
+
+/** the letters of a name a part takes */
+const take = (p: Part, w: string) => (!p.n ? w : p.end ? w.slice(-p.n) : w.slice(0, p.n));
 
 /** "f.l.last" -> ["f", ".", "l", ".", "last"]; null = not a pattern (1..4 name parts, a separator only between two) */
 export function patternParts(key: string): string[] | null {
@@ -58,12 +87,28 @@ export function patternParts(key: string): string[] | null {
   while (s) {
     const m = PART.exec(s);
     if (!m) return null;
-    out.push(m[1]);
     s = s.slice(m[1].length);
+    if (SEP.has(m[1])) { out.push(m[1]); continue; }
+    const p = partOf(m[1]);
+    if (!p || (m[1] !== "first" && m[1] !== "last" && (p.n < 1 || p.n > 20))) return null;
+    out.push(partKey(p));                                    // f1 -> f, le1 -> le
   }
   const names = out.filter((t) => !SEP.has(t)).length;
   const sepOk = out.every((t, i) => !SEP.has(t) || (i > 0 && i < out.length - 1 && !SEP.has(out[i + 1])));
   return names >= 1 && names <= 4 && sepOk ? out : null;
+}
+
+/** a format in words: "f2.le4" -> "first name 2 letters · . · last name last 4 letters" */
+export function describePattern(key: string): string {
+  const parts = patternParts(key);
+  if (!parts) return key;
+  return parts.map((t) => {
+    const p = partOf(t);
+    if (!p) return t;
+    const name = p.name === "f" ? "first name" : "last name";
+    if (!p.n) return name;
+    return `${name} ${p.end ? "last " : ""}${p.n} letter${p.n === 1 ? "" : "s"}`;
+  }).join(" · ");
 }
 
 /** the pattern written the standard way ('' = not a pattern): " First.Last " -> "first.last" */
@@ -76,8 +121,10 @@ export const needsLast = (key: string) => (patternParts(key) ?? []).some((t) => 
 export function makeLocal(key: string, f: string, l: string): string {
   const parts = patternParts(key);
   if (!parts || !f || (!l && needsLast(key))) return "";
-  return parts.map((t) => (t === "first" ? f : t === "last" ? l : SEP.has(t) ? t : (t[0] === "f" ? f : l).slice(0, Number(t[1] ?? 1))))
-    .join("").slice(0, 64);
+  return parts.map((t) => {
+    const p = partOf(t);
+    return p ? take(p, p.name === "f" ? f : l) : t;
+  }).join("").slice(0, 64);
 }
 
 /** most variants of a short code asked besides the code itself */
@@ -146,7 +193,7 @@ export function nearPatterns(key: string, max = NEAR_MAX): string[] {
 }
 
 /** a format of short parts only (f2l2, f3l1): a code the company gives */
-const codeLike = (parts: string[]) => parts.every((t) => /^[fl][23]$/.test(t));
+const codeLike = (parts: string[]) => parts.every((t) => /^[fl][2-4]$/.test(t));
 
 /** pattern -> how the address looks for Jane Smith ("first.last" -> "jane.smith@") */
 export const patternExample = (p: string, first = "jane", last = "smith") => (makeLocal(p, first, last) || p) + "@";
@@ -176,26 +223,32 @@ export function candidates(first: string, last: string, domain: string, order: s
 
 /** any pattern (up to 4 name parts) that makes this local part from f / l, simplest first ('' = none) */
 function anyPattern(local: string, f: string, l: string): string {
-  const vals: [string, string][] = [["first", f], ["last", l], ["f", f[0] ?? ""], ["l", l[0] ?? ""],
-    ["f2", f.length > 2 ? f.slice(0, 2) : ""], ["l2", l.length > 2 ? l.slice(0, 2) : ""],
-    ["f3", f.length > 3 ? f.slice(0, 3) : ""], ["l3", l.length > 3 ? l.slice(0, 3) : ""]];
-  const walk = (rest: string, names: number, prev: string): string | null => {
+  // simplest first: whole names and first letters, then the first letters of a name (2, 3 ...), then its last ones
+  const vals: [string, string][] = [["first", f], ["last", l], ["f", f[0] ?? ""], ["l", l[0] ?? ""]];
+  for (let n = 2; n < 9; n++) for (const [k, w] of [["f", f], ["l", l]] as const) if (w.length > n) vals.push([k + n, w.slice(0, n)]);
+  for (let n = 1; n < 9; n++) for (const [k, w] of [["f", f], ["l", l]] as const) if (w.length > n) vals.push([partKey({ name: k, end: true, n }), w.slice(-n)]);
+  const walk = (rest: string, names: number, prev: string, most: number): string | null => {
     if (!rest) return names ? "" : null;
-    if (names < 4) {
+    if (names < most) {
       for (const [k, v] of vals) {
         if (v && rest.startsWith(v)) {
-          const tail = walk(rest.slice(v.length), names + 1, k);
+          const tail = walk(rest.slice(v.length), names + 1, k, most);
           if (tail !== null) return k + tail;
         }
       }
     }
     if (names && !SEP.has(prev) && SEP.has(rest[0])) {
-      const tail = walk(rest.slice(1), names, rest[0]);
+      const tail = walk(rest.slice(1), names, rest[0], most);
       if (tail !== null && tail !== "") return rest[0] + tail;
     }
     return null;
   };
-  return walk(local, 0, "") ?? "";
+  // the fewest parts first: "rter" of Porter is le4, not le + le3
+  for (let most = 1; most <= 4; most++) {
+    const p = walk(local, 0, "", most);
+    if (p) return p;
+  }
+  return "";
 }
 
 /** the pattern of an address of THIS person: every split of the name into first / last is tried ("Mary Ann Lee");
