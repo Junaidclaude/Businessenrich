@@ -56,10 +56,19 @@ def _dom(col):
     return f"split_part(lower({col}), '@', 2)"
 
 
-def held_jobs(db):
-    """the queued jobs that must wait now: {job id: step text}. {} when the table is missing or nothing waits"""
+def ready_jobs(db):
+    """(ready, waiting): the queued jobs that may be taken now (None = no pacing: the table is missing, take any) and
+    the ones that must wait {job id: step text}. A job queued after this look is in neither: it is looked at on the
+    next poll (a job and its addresses written in one transaction become visible together, maybe after this look)"""
     if not db.execute("select to_regclass('public.email_pacing') is not null").fetchone()[0]:
-        return {}
+        return None, {}
+    queued = [r[0] for r in db.execute("select id from public.email_verify_jobs where status = 'queued' order by id limit 1000")]
+    waiting = held_jobs(db)
+    return [j for j in queued if j not in waiting], waiting
+
+
+def held_jobs(db):
+    """the queued jobs that must wait now: {job id: step text}. {} when nothing waits"""
     jobs = db.execute(f"""select i.job_id, min({_dom('i.email_raw')}), count(distinct {_dom('i.email_raw')})
                           from public.email_verify_items i
                           join public.email_verify_jobs j on j.id = i.job_id

@@ -410,21 +410,24 @@ class JobRun(Run):
         if job_id or time.monotonic() - JobRun._expired_at >= EXPIRE_EVERY:
             JobRun._expired_at = time.monotonic()
             self._expire()
-        waiting = {}
+        ready = None
         if not job_id:                     # pacing (email_pacing.py): a job typed with --job is never held
             try:
-                waiting = P.held_jobs(self.db)
+                ready, waiting = P.ready_jobs(self.db)
                 P.mark_waiting(self.db, waiting)
             except Exception as e:  # noqa: BLE001
-                waiting = {}
+                ready = None
                 C.say(f"(pacing not read, jobs taken as before: {C.redact(e)[:200]})")
-        pick = ("select id from public.email_verify_jobs where status = 'queued' and id = %s for update skip locked" if job_id
-                else "select id from public.email_verify_jobs where status = 'queued' and not (id = any(%s)) "
-                     "order by id limit 1 for update skip locked")
+            if ready == []:
+                return None
+        pick = ("select id from public.email_verify_jobs where status = 'queued' and id = %s for update skip locked"
+                if job_id or ready is not None
+                else "select id from public.email_verify_jobs where status = 'queued' order by id limit 1 for update skip locked")
+        args = [job_id] if job_id else [] if ready is None else [ready[0]]
         row = self.db.execute(f"""update public.email_verify_jobs set status = 'running', step = 'starting', started_at = now(),
                                       heartbeat_at = now(), claimed_by = %s
                                   where id = ({pick}) returning {self.SELECT}""",
-                              (socket.gethostname()[:60], job_id or list(waiting))).fetchone()
+                              (socket.gethostname()[:60], *args)).fetchone()
         if row:
             self.id = row[0]
         return row
