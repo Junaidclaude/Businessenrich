@@ -9,7 +9,7 @@ import {
   EMAIL_FILTERS, EMAIL_PICK_SIZE, applyCompanies, applyPeople, companiesSelect, emailPickHref, emailPickQuery, parseEmailPick,
   peopleSelect,
 } from "@/lib/peopleEmailPick";
-import { findFormatEmails, findPeopleEmails, setFormatActive, teachFormat } from "../actions";
+import { findFormatEmails, findPeopleEmails, savePacing, setFormatActive, teachFormat } from "../actions";
 import EmailStartBar from "./EmailStartBar";
 import { PickAll, PickRow } from "./StartBar";
 
@@ -25,7 +25,8 @@ type Find = {
   total: number; cands: Cand[]; status: string; result: string; best_email: string; best_score: number; detail: string;
   people: { name: string; title: string; seniority: string; business_id: number; businesses: { name: string } | null } | null;
 };
-type VJob = { id: number; status: string; pairs_done: number; pairs_total: number };
+type VJob = { id: number; status: string; step: string | null; pairs_done: number; pairs_total: number };
+type Pace = { provider: string; per_batch: number | null; wait_minutes: number; silent_after: number; silent_pause_minutes: number };
 type Format = { domain: string; pattern: string; mail_domain: string; verified?: boolean; active?: boolean };
 
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v ?? "").trim();
@@ -49,6 +50,7 @@ function Answer({ f, job }: { f: Find; job?: VJob }) {
   const pill = (text: string, tone: string) => <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${tone}`}>{text}</span>;
   if (f.status === "checking") {
     if (!job) return pill("saving the best guess", "bg-blue-50 text-blue-700");
+    if (job.status === "queued" && job.step?.startsWith("waiting:")) return pill("paced", "bg-amber-50 text-amber-800");
     return job.status === "queued" ? pill("waiting for the email checker", "bg-slate-100 text-slate-600")
       : pill(`checking ${job.pairs_done}/${job.pairs_total}`, "bg-blue-50 text-blue-700");
   }
@@ -100,6 +102,9 @@ function BatchDetail({ batch, finds, jobs }: { batch: Batch; finds: Find[]; jobs
                   </td>
                   <td className={td}>
                     <Answer f={f} job={f.job_id ? jobs.get(f.job_id) : undefined} />
+                    {f.job_id && jobs.get(f.job_id)?.status === "queued" && jobs.get(f.job_id)?.step?.startsWith("waiting:") && (
+                      <div className="mt-1 text-[11px] text-amber-800">{jobs.get(f.job_id)?.step?.replace(/^waiting:\s*/, "")}</div>
+                    )}
                     {(f.status === "done" || f.status === "checking") && f.detail && <div className="mt-1 text-[11px] text-slate-500">{f.detail}</div>}
                   </td>
                   <td className={td}>
@@ -193,6 +198,39 @@ function Formats({ formats, counts, failed, query }: { formats: Format[]; counts
   );
 }
 
+const paceNum = "w-20 rounded-md border border-slate-200 bg-white px-2 py-1 text-sm tabular-nums";
+
+function PaceRow({ r, query }: { r?: Pace; query: string }) {
+  return (
+    <form action={savePacing} className="flex flex-wrap items-center gap-2 border-t border-slate-100 px-4 py-2 text-sm text-slate-700">
+      <input type="hidden" name="query" value={query} />
+      {r ? <><input type="hidden" name="provider" value={r.provider} /><span className="w-28 font-medium text-slate-900">{r.provider === "other" ? "Others" : r.provider}</span></>
+        : <input name="provider" placeholder="Zoho" className={`${paceNum} w-28`} autoComplete="off" />}
+      <input name="per_batch" type="number" min={1} max={1000} defaultValue={r?.per_batch ?? ""} placeholder="no limit" className={paceNum} aria-label="addresses" />
+      <span>per</span>
+      <input name="wait_minutes" type="number" min={1} max={1440} defaultValue={r?.wait_minutes ?? 15} className={paceNum} aria-label="minutes" />
+      <span>min · pause</span>
+      <input name="silent_pause_minutes" type="number" min={1} max={1440} defaultValue={r?.silent_pause_minutes ?? 30} className={paceNum} aria-label="pause minutes" />
+      <span>min after</span>
+      <input name="silent_after" type="number" min={0} max={100} defaultValue={r?.silent_after ?? 3} className={paceNum} aria-label="no answers" />
+      <span>no answers</span>
+      <button className="ml-auto rounded-md bg-slate-800 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-900">{r ? "Save" : "Add"}</button>
+    </form>
+  );
+}
+
+/** Mail server pacing (email_pacing): per mail provider, at most N addresses of one company per W minutes, and a
+ *  safety pause when its mail server stops answering. Read by the email checker (engine/email_pacing.py). */
+function Pacing({ rows, failed, query }: { rows: Pace[]; failed: boolean; query: string }) {
+  return (
+    <details className={card}>
+      <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-slate-900">Mail server pacing</summary>
+      {failed ? <p className="border-t border-slate-100 px-4 py-3 text-sm text-amber-800">Run engine/sql/people_find_7.sql first.</p>
+        : <>{rows.map((r) => <PaceRow key={r.provider} r={r} query={query} />)}<PaceRow query={query} /></>}
+    </details>
+  );
+}
+
 export default async function FindEmailTab({ supabase, sp }: { supabase: SupabaseClient; sp: SP }) {
   const batchId = Number(one(sp.eb)) || 0;
   const f = parseEmailPick(sp);
@@ -202,7 +240,7 @@ export default async function FindEmailTab({ supabase, sp }: { supabase: Supabas
       .order("business_id").order("id").range(from, from + EMAIL_PICK_SIZE - 1)
     : applyCompanies(supabase.from("businesses").select(companiesSelect(f), { count: "exact" }), f)
       .order("name").order("id").range(from, from + EMAIL_PICK_SIZE - 1);
-  const [jobsRes, batchesRes, batchRes, findsRes, groups, places, pick, busyRes, formatsRes] = await Promise.all([
+  const [jobsRes, batchesRes, batchRes, findsRes, groups, places, pick, busyRes, formatsRes, paceRes] = await Promise.all([
     supabase.from("people_find_jobs").select("id, label, people_found").gt("people_found", 0).order("id", { ascending: false }).limit(20),
     supabase.from("people_email_batches").select("*").order("id", { ascending: false }).limit(15),
     batchId ? supabase.from("people_email_batches").select("*").eq("id", batchId).maybeSingle() : Promise.resolve({ data: null, error: null }),
@@ -214,8 +252,11 @@ export default async function FindEmailTab({ supabase, sp }: { supabase: Supabas
     list,
     supabase.from("people_email_finds").select("person_id").eq("status", "checking").limit(2000),
     supabase.from("email_formats").select("*").order("updated_at", { ascending: false }).limit(20),
+    supabase.from("email_pacing").select("provider, per_batch, wait_minutes, silent_after, silent_pause_minutes").order("provider"),
   ]);
   const formats = (formatsRes.data ?? []) as Format[];
+  // 'other' (every provider without a row of its own) last
+  const paces = ((paceRes.data ?? []) as Pace[]).sort((a, b) => Number(a.provider === "other") - Number(b.provider === "other"));
   // people of each company without an address (or with only an unanswered guess)
   const without = new Map(await Promise.all(formats.map(async (t): Promise<[string, number]> => {
     const { sel } = await formatPeople(supabase, t.domain).catch(() => ({ sel: null }));
@@ -235,7 +276,7 @@ export default async function FindEmailTab({ supabase, sp }: { supabase: Supabas
   const finds = (findsRes.data ?? []) as unknown as Find[];
   const jobIds = finds.filter((f) => f.status === "checking" && f.job_id).map((f) => f.job_id as number);
   const [vjobs, allFinds] = await Promise.all([
-    jobIds.length ? supabase.from("email_verify_jobs").select("id, status, pairs_done, pairs_total").in("id", jobIds) : Promise.resolve({ data: [] }),
+    jobIds.length ? supabase.from("email_verify_jobs").select("id, status, step, pairs_done, pairs_total").in("id", jobIds) : Promise.resolve({ data: [] }),
     batches.length ? supabase.from("people_email_finds").select("batch_id, status, result").in("batch_id", batches.map((b) => b.id)).limit(2000) : Promise.resolve({ data: [] }),
   ]);
   const jobs = new Map(((vjobs.data ?? []) as VJob[]).map((j) => [j.id, j]));
@@ -254,6 +295,7 @@ export default async function FindEmailTab({ supabase, sp }: { supabase: Supabas
   return (
     <div className="space-y-4">
     <Formats formats={formats} counts={without} failed={!!formatsRes.error} query={emailPickQuery(f)} />
+    <Pacing rows={paces} failed={!!paceRes.error} query={emailPickQuery(f)} />
     <div className="grid items-start gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
       <form action="/admin/people-finder" className={`${card} space-y-3 p-4`}>
         <input type="hidden" name="tab" value="email" />

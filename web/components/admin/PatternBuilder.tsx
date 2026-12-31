@@ -1,39 +1,33 @@
 "use client";
 
 import { useState } from "react";
-import { KNOWN_RULES, MAX_PARTS, PATTERN_KEYS, type Part, type SavedFormat, cleanPattern, describePattern, makeLocal, nameParts, partKey, patternOf } from "@/lib/emailFinder";
+import { KNOWN_RULES, MAX_PARTS, PATTERN_KEYS, type Part, type SavedFormat, cleanPattern, describePattern, makeLocal, nameParts, partKey } from "@/lib/emailFinder";
 
-// An address format, made one of three ways: by choosing its parts (which name, all of it or letters from its start
-// or end, how many, and the separator between parts), from the known rules (the formats saved for companies in
-// Company email formats first, then rarer ones; what is in the list already is not offered), or read from an address you know
-// and its owner's name. The address it makes for the example name is shown as you choose. Used by the Find email
-// combinations (FindCombos) and Company email formats (FormatField).
+// An address format, made two ways: by choosing its parts (which name, all of it or letters from its start or end,
+// how many, and the separator between parts), or from the known rules (the formats saved for companies in Company
+// email formats first, then rarer ones; what is in the list already is not offered). The address it makes for the
+// example name is shown as you choose. The helper of the typed format box in the Find email combinations (FindCombos)
+// and Company email formats (FormatField); an address you know is typed in those boxes, not here.
 
-type Mode = "parts" | "known" | "address";
+type Mode = "parts" | "known";
 type Row = { part: Part; sep: string };            // sep = the separator before this part ('' for the first)
 
 const SEPS = [{ key: "", label: "nothing" }, { key: ".", label: ". dot" }, { key: "_", label: "_ underscore" }, { key: "-", label: "- dash" }];
 const START: Row[] = [{ part: { name: "f", end: false, n: 0 }, sep: "" }, { part: { name: "l", end: false, n: 0 }, sep: "." }];
 
-export default function PatternBuilder({ first = "jane", last = "smith", action = "Add", modes = ["parts", "known", "address"],
-                                        saved = [], exclude = [], onPick }: {
-  first?: string; last?: string; action?: string; modes?: Mode[]; saved?: SavedFormat[]; exclude?: string[];
+export default function PatternBuilder({ first = "jane", last = "smith", action = "Add", saved = [], exclude = [], onPick }: {
+  first?: string; last?: string; action?: string; saved?: SavedFormat[]; exclude?: string[];
   onPick: (key: string) => void;
 }) {
-  const [mode, setMode] = useState<Mode>(modes[0]);
+  const [mode, setMode] = useState<Mode>("parts");
   const [rows, setRows] = useState<Row[]>(START);
   const [ex, setEx] = useState<[string, string]>([first, last]);
   const [known, setKnown] = useState("");
-  const [addr, setAddr] = useState({ email: "", first: "", last: "" });
 
   const f = nameParts(ex[0]).join("") || "jane", l = nameParts(ex[1]).join("") || "smith";
   const fromRows = cleanPattern(rows.map((r, i) => (i ? r.sep : "") + partKey(r.part)).join(""));
-  const local0 = addr.email.trim().toLowerCase().split("@")[0];
-  const fromAddr = local0 && nameParts(addr.first).length ? patternOf(local0, addr.first, addr.last) : "";
-  const key = mode === "parts" ? fromRows : mode === "known" ? known : fromAddr;
-  const exF = mode === "address" ? nameParts(addr.first).join("") || f : f;
-  const exL = mode === "address" ? nameParts(addr.last).join("") || l : l;
-  const local = key ? makeLocal(key, exF, exL) : "";
+  const key = mode === "parts" ? fromRows : known;
+  const local = key ? makeLocal(key, f, l) : "";
 
   // the saved formats, one per format (the companies that use it), verified ones first
   const byPattern = new Map<string, { pattern: string; domains: string[]; verified: boolean }>();
@@ -50,7 +44,7 @@ export default function PatternBuilder({ first = "jane", last = "smith", action 
     setRows(rows.map((r, k) => (k !== i ? r : "sep" in change ? { ...r, sep: change.sep } : { ...r, part: { ...r.part, ...change } })));
   const sel = "rounded-md border border-slate-200 bg-white px-1.5 py-1 text-xs text-slate-700";
   const box = "rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none";
-  const tab = (m: Mode, text: string) => modes.includes(m) && (
+  const tab = (m: Mode, text: string) => (
     <button key={m} type="button" onClick={() => setMode(m)}
             className={`rounded-md px-2 py-1 text-xs font-medium ${mode === m ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>
       {text}
@@ -59,11 +53,9 @@ export default function PatternBuilder({ first = "jane", last = "smith", action 
 
   return (
     <div className="space-y-2 text-xs normal-case tracking-normal">
-      {modes.length > 1 && (
-        <div className="flex gap-1 rounded-lg bg-slate-100 p-0.5">
-          {tab("parts", "Choose parts")}{tab("known", "Known rules")}{tab("address", "From an address")}
-        </div>
-      )}
+      <div className="flex gap-1 rounded-lg bg-slate-100 p-0.5">
+        {tab("parts", "Choose parts")}{tab("known", "Known rules")}
+      </div>
 
       {mode === "parts" && (
         <div className="space-y-1.5">
@@ -124,20 +116,6 @@ export default function PatternBuilder({ first = "jane", last = "smith", action 
             {others.map((k) => <option key={k} value={k}>{makeLocal(k, f, l)}@ · {describePattern(k)}</option>)}
           </optgroup>
         </select>
-      )}
-
-      {mode === "address" && (
-        <div className="space-y-1">
-          <input value={addr.email} onChange={(e) => setAddr({ ...addr, email: e.target.value })} className={`${box} w-full`}
-                 placeholder="an address you know: j.smith@company.com" autoComplete="off" />
-          <div className="flex gap-1">
-            <input value={addr.first} onChange={(e) => setAddr({ ...addr, first: e.target.value })} className={`${box} w-full`} placeholder="its owner's first name" autoComplete="off" />
-            <input value={addr.last} onChange={(e) => setAddr({ ...addr, last: e.target.value })} className={`${box} w-full`} placeholder="last name" autoComplete="off" />
-          </div>
-          {local0 && nameParts(addr.first).length > 0 && !fromAddr && (
-            <p className="text-rose-600">This address cannot be made from that name. Check the name, or choose the parts.</p>
-          )}
-        </div>
       )}
 
       <div className="flex items-center justify-between gap-2 border-t border-slate-200 pt-2">

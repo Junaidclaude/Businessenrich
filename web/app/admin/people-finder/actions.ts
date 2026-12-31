@@ -305,6 +305,41 @@ export async function setFormatActive(fd: FormData): Promise<void> {
   goPick(back, "msg", `${domain}: format turned ${active ? "on" : "off"}.`);
 }
 
+/** Mail server pacing (email_pacing, engine/sql/people_find_7.sql; read by engine/email_pacing.py): how many addresses
+ *  of one company are asked per time window for a mail provider, and the safety pause. A new provider name adds a row. */
+export async function savePacing(fd: FormData): Promise<void> {
+  const back = backOf(fd);
+  const provider = String(fd.get("provider") ?? "").trim().slice(0, 60);
+  const num = (k: string, lo: number, hi: number, empty: number | null) => {
+    const raw = String(fd.get(k) ?? "").trim();
+    if (!raw) return empty;
+    const v = Math.round(Number(raw));
+    if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`${k.replace(/_/g, " ")}: a number from ${lo} to ${hi}`);
+    return v;
+  };
+  try {
+    if (!provider) throw new Error("write the mail provider (as the Email check shows it, e.g. Microsoft)");
+    const row = {
+      provider,
+      per_batch: num("per_batch", 1, 1000, null),
+      wait_minutes: num("wait_minutes", 1, 1440, 15),
+      silent_after: num("silent_after", 0, 100, 0),
+      silent_pause_minutes: num("silent_pause_minutes", 1, 1440, 30),
+      updated_at: new Date().toISOString(),
+    };
+    const supabase = await adminClient();
+    // the same provider in other letters (microsoft / Microsoft) is the same row
+    const same = await supabase.from("email_pacing").select("provider").ilike("provider", provider.replace(/[%_\\]/g, "\\$&"));
+    const name = ((same.data ?? []) as { provider: string }[])[0]?.provider;
+    if (name) row.provider = name;
+    const error = same.error ?? (await supabase.from("email_pacing").upsert(row, { onConflict: "provider" })).error;
+    if (error) throw new Error(/does not exist|schema cache|could not find/i.test(error.message) ? "Run engine/sql/people_find_7.sql first." : error.message);
+  } catch (e) {
+    goPick(back, "err", `Could not save the pacing: ${errText(e)}`);
+  }
+  goPick(back, "msg", "Pacing saved.");
+}
+
 /** Company email formats > Find emails: the company's people without an address (the most senior first, at most
  *  `max`), with only the taught format and the ones next to it asked (lib/peopleEmail.ts rule taught). People
  *  searched with this same format in the last 30 days are left out, so each run takes the next ones. */

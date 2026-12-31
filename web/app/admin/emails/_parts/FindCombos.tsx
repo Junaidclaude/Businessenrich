@@ -6,7 +6,7 @@ import { MAX_PATTERNS, PATTERN_KEYS, type SavedFormat, cleanPattern, describePat
 
 // Find email form: which combinations (patterns) the search asks about. The 13 usual ones can be ticked off, your own
 // can be added: typed (f2_le2, or an address written for the example name), or with the helper (PatternBuilder: choose
-// the parts, a known rule, or read it from an address you know; closed until opened). Kept in this browser
+// the parts or a known rule; closed until opened). Kept in this browser
 // (localStorage) for the next searches; sent to findEmail as one hidden field (combos).
 
 const STORE = "businessenrich.find.combos.v1";
@@ -115,7 +115,7 @@ export default function FindCombos({ saved = [] }: { saved?: SavedFormat[] }) {
             </p>
           )}
           <button type="button" onClick={() => setHelper(!helper)} className="text-[11px] text-indigo-700 hover:underline">
-            {helper ? "Close the helper" : "Help me make one: choose parts, known rules, from an address"}
+            {helper ? "Close the helper" : "Help me make one: choose parts or a known rule"}
           </button>
           {helper && (
             <div className="rounded-md bg-slate-50 p-2">

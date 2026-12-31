@@ -45,6 +45,7 @@ from dataclasses import dataclass
 import common as C
 import dns_lookup as D
 import email_rules as R
+import email_pacing as P
 import email_smtp as S
 import run_sql
 
@@ -409,12 +410,21 @@ class JobRun(Run):
         if job_id or time.monotonic() - JobRun._expired_at >= EXPIRE_EVERY:
             JobRun._expired_at = time.monotonic()
             self._expire()
+        waiting = {}
+        if not job_id:                     # pacing (email_pacing.py): a job typed with --job is never held
+            try:
+                waiting = P.held_jobs(self.db)
+                P.mark_waiting(self.db, waiting)
+            except Exception as e:  # noqa: BLE001
+                waiting = {}
+                C.say(f"(pacing not read, jobs taken as before: {C.redact(e)[:200]})")
         pick = ("select id from public.email_verify_jobs where status = 'queued' and id = %s for update skip locked" if job_id
-                else "select id from public.email_verify_jobs where status = 'queued' order by id limit 1 for update skip locked")
+                else "select id from public.email_verify_jobs where status = 'queued' and not (id = any(%s)) "
+                     "order by id limit 1 for update skip locked")
         row = self.db.execute(f"""update public.email_verify_jobs set status = 'running', step = 'starting', started_at = now(),
                                       heartbeat_at = now(), claimed_by = %s
                                   where id = ({pick}) returning {self.SELECT}""",
-                              (socket.gethostname()[:60], *([job_id] if job_id else []))).fetchone()
+                              (socket.gethostname()[:60], job_id or list(waiting))).fetchone()
         if row:
             self.id = row[0]
         return row
