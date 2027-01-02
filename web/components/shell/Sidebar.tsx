@@ -10,6 +10,7 @@ type Item = { href: string; label: string; icon: keyof typeof ICONS; soon?: bool
 const WORKSPACE: Item[] = [
   { href: "/home", label: "Home", icon: "home" },
   { href: "/companies", label: "Companies", icon: "building" },
+  { href: "/domains", label: "Domains", icon: "globe" },
   { href: "/people", label: "People", icon: "users" },
   { href: "/lists", label: "Lists", icon: "list" },
   { href: "/dashboard", label: "Dashboard", icon: "chart" },
@@ -34,6 +35,7 @@ const ICONS = {
   list: "M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   map: "M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14",
+  globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3.6 9h16.8M3.6 15h16.8M12 3c2.5 2.4 2.5 15.6 0 18M12 3c-2.5 2.4-2.5 15.6 0 18",
   tag: "M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8zM7.5 7.5h.01",
   play: "M5 3l14 9-14 9V3z",
   mail: "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM3 7l9 6 9-6",
