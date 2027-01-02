@@ -12,8 +12,9 @@ import {
 } from "@/lib/peopleEmailPick";
 import { findFormatEmails, findPeopleEmails, setFormatActive, teachFormat } from "../actions";
 import { combosOf, readFindSettings, readPacing } from "@/lib/findSettings";
+import { verdictOf } from "@/lib/confidence";
 import ComboStats from "./ComboStats";
-import Evidence, { Score, type Smtp } from "./Evidence";
+import Evidence, { ConfidenceBadge, type Smtp } from "./Evidence";
 import EmailStartBar from "./EmailStartBar";
 import { PickAll, PickRow } from "./StartBar";
 
@@ -109,8 +110,10 @@ function BatchDetail({ batch, finds, jobs, items }: { batch: Batch; finds: Find[
                     {(f.status === "done" || f.status === "checking") && f.detail && <div className="mt-1 text-[11px] text-slate-500">{f.detail}</div>}
                   </td>
                   <td className={td}>
-                    {f.best_email ? <span className="flex items-center gap-1.5 font-mono text-xs">{f.best_email}<Score v={f.best_score} /></span> : <span className="text-xs text-slate-400">—</span>}
-                    {f.job_id && <Link href={`/admin/emails?tab=find&job=${f.job_id}`} className="text-[11px] text-indigo-700 hover:underline">every address →</Link>}
+                    {f.best_email
+                      ? <span className="flex flex-wrap items-center gap-1.5 font-mono text-xs">{f.best_email}<ConfidenceBadge verdict={verdictOf(f.result, f.best_score)} /></span>
+                      : f.status === "done" ? <ConfidenceBadge verdict={verdictOf(f.result, f.best_score)} /> : <span className="text-xs text-slate-400">—</span>}
+                    {f.job_id && <Link href={`/admin/emails?tab=find&job=${f.job_id}`} className="block text-[11px] text-indigo-700 hover:underline">every address →</Link>}
                   </td>
                 </tr>
                 {f.cands?.length > 0 && (
@@ -121,7 +124,7 @@ function BatchDetail({ batch, finds, jobs, items }: { batch: Batch; finds: Find[
                         <summary className="cursor-pointer select-none text-[11px] font-medium text-indigo-700 hover:underline">
                           Why these scores — every address ({f.cands.length}){f.done_at ? ` · searched ${when(f.done_at)}` : ""}
                         </summary>
-                        <div className="mt-2"><Evidence cands={f.cands} items={its ?? new Map<string, Smtp>()} best={f.best_email} /></div>
+                        <div className="mt-2"><Evidence cands={f.cands} items={its ?? new Map<string, Smtp>()} best={f.best_email} status={f.result} score={f.best_score} done={f.status === "done"} /></div>
                       </details>
                     </td>
                   </tr>
@@ -391,10 +394,10 @@ export default async function FindEmailTab({ supabase, sp }: { supabase: Supabas
                       <td className={`${td} whitespace-nowrap`}>
                         {busy.has(p.id) ? <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">searching now</span>
                           : p.email ? (
-                            <span className="flex flex-wrap items-center gap-1.5 font-mono text-xs">{p.email}{p.email_score != null && <Score v={p.email_score} />}
-                              {RESULT[p.email_status] && <span className={`rounded-full px-2 py-0.5 font-sans text-[11px] font-semibold ${RESULT[p.email_status].tone}`}>{RESULT[p.email_status].text}</span>}
+                            <span className="flex flex-wrap items-center gap-1.5 font-mono text-xs">{p.email}
+                              <ConfidenceBadge verdict={verdictOf(p.email_status, p.email_score ?? 0)} />
                             </span>
-                          ) : p.email_status === "not_found" ? <span className="text-xs text-slate-500">not found</span>
+                          ) : p.email_status === "not_found" ? <ConfidenceBadge verdict={verdictOf("not_found", 0)} />
                           : <span className="text-xs text-slate-400">none yet</span>}
                       </td>
                       <td className={`${td} whitespace-nowrap text-xs text-slate-500`}>{when(p.email_checked_at)}</td>
