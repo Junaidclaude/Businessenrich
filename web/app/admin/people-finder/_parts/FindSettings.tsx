@@ -85,6 +85,14 @@ export default function FindSettings({ s, paces, missing, saved, query }: {
         </section>
 
         <section className="space-y-2 border-t border-slate-100 pt-3">
+          <h3 className={head}>Third check</h3>
+          <label className={check}>
+            <input type="checkbox" name="step3" value="1" defaultChecked={s.step3} className="mt-1" />
+            <span>When every address asked was refused, ask the other combinations too<span className="block text-[11px] text-slate-500">Only after a clear no from the mail server, never after no answer.</span></span>
+          </label>
+        </section>
+
+        <section className="space-y-2 border-t border-slate-100 pt-3">
           <h3 className={head}>Learning</h3>
           <label className={check}>
             <input type="checkbox" name="learn_format" value="1" checked={learn} onChange={(e) => setLearn(e.target.checked)} className="mt-1" />
@@ -115,7 +123,7 @@ export default function FindSettings({ s, paces, missing, saved, query }: {
   return (
     <>
       <span className="text-xs text-slate-500">
-        {combos} combinations · {s.only_needed ? "only what is needed" : "all"} · step 2 {s.step2 ? `up to ${s.step2_max}` : "off"} · learning {s.learn_format ? "on" : "off"}
+        {combos} combinations · {s.only_needed ? "only what is needed" : "all"} · step 2 {s.step2 ? `up to ${s.step2_max}` : "off"} · step 3 {s.step3 ? "on" : "off"} · learning {s.learn_format ? "on" : "off"}
       </span>
       <button type="button" onClick={() => setOpen(true)}
               className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50">

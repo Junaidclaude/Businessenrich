@@ -1,17 +1,17 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { PATTERN_KEYS } from "./emailFinder";
 
-// People finder > Find email > Settings (email_find_settings, engine/sql/people_find_8.sql; the mail server pacing is
+// People finder > Find email > Settings (email_find_settings, engine/sql/people_find_8.sql, step3: people_find_9.sql; the mail server pacing is
 // email_pacing). Read by the Find email searches before a run; without the table the defaults below are used.
 
 export type FindSettings = {
-  combos: string[]; only_needed: boolean; step2: boolean; step2_max: number; middle_names: boolean;
+  combos: string[]; only_needed: boolean; step2: boolean; step2_max: number; middle_names: boolean; step3: boolean;
   learn_format: boolean; learn_verified: boolean;
 };
 export type Pace = { provider: string; per_batch: number | null; wait_minutes: number; silent_after: number; silent_pause_minutes: number };
 
 export const FIND_DEFAULTS: FindSettings = {
-  combos: [], only_needed: true, step2: true, step2_max: 9, middle_names: true, learn_format: false, learn_verified: false,
+  combos: [], only_needed: true, step2: true, step2_max: 9, middle_names: true, step3: false, learn_format: false, learn_verified: false,
 };
 
 /** the formats a search asks: the chosen ones, else the usual 13 */

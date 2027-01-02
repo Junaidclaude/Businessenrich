@@ -324,7 +324,7 @@ export async function saveFindSettings(fd: FormData): Promise<void> {
     const settings = {
       id: 1, combos: combos.join(",") === PATTERN_KEYS.join(",") ? [] : combos, only_needed: on("only_needed"),
       step2: on("step2"), step2_max: num(fd.get("step2_max"), "step 2 addresses", 1, 20, 9), middle_names: on("middle_names"),
-      learn_format: on("learn_format"), learn_verified: on("learn_verified"), updated_at: new Date().toISOString(),
+      step3: on("step3"), learn_format: on("learn_format"), learn_verified: on("learn_verified"), updated_at: new Date().toISOString(),
     };
     const names = fd.getAll("p_provider").map((v) => String(v).trim().slice(0, 60));
     const col = (k: string) => fd.getAll(k);
@@ -339,7 +339,8 @@ export async function saveFindSettings(fd: FormData): Promise<void> {
     const supabase = await adminClient();
     const missing = (m: string) => /does not exist|schema cache|could not find/i.test(m);
     const r1 = await supabase.from("email_find_settings").update(settings).eq("id", 1);
-    if (r1.error) throw new Error(missing(r1.error.message) ? "Run engine/sql/people_find_8.sql first." : r1.error.message);
+    if (r1.error) throw new Error(!missing(r1.error.message) ? r1.error.message
+      : `Run engine/sql/${r1.error.message.includes("step3") ? "people_find_9" : "people_find_8"}.sql first.`);
     if (paces.length) {
       const have = await supabase.from("email_pacing").select("provider");
       if (have.error) throw new Error(missing(have.error.message) ? "Run engine/sql/people_find_7.sql first." : have.error.message);

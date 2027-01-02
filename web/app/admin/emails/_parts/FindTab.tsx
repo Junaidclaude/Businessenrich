@@ -163,7 +163,7 @@ function Verdict({ job, items, search, marks, scores }: {
     return (
       <div className={`${box} border-slate-200 bg-slate-50 text-slate-800`}>
         <div className="font-semibold">Not found</div>
-        <p className="mt-0.5">The mail server said none of these {n(items.length)} usual patterns exists. The person may use another format (a nickname, a middle name), or not work there.</p>
+        <p className="mt-0.5">The mail server said none of these {n(items.length)} addresses exists. The person may use another format (a nickname, a middle name), or not work there.</p>
       </div>
     );
   }

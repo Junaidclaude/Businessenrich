@@ -23,8 +23,8 @@ import { domainKnown, globalWeights, publicProfiles, taughtFormat, type Format, 
 /** one guessed address: e = address, p = pattern, s = chance (0..100) that it is theirs when the mail server cannot
  *  tell, via = a public profile uses it, a = 1 when it is asked at the mail server, t = 1 the domain's own pattern
  *  (it keeps its chance when others are refused; engine/people_find.py open_chances), v = 1 next to the taught format
- *  (asked in a second check if the taught one is refused), r = 1 refused in an earlier check */
-export type Cand = { e: string; p: string; s: number; via?: string; a?: 1; t?: 1; v?: 1; r?: 1 };
+ *  (asked in a second check if the taught one is refused), r = 1 refused in an earlier check, u = 1 asked in the third check (engine/people_find.py next_step) */
+export type Cand = { e: string; p: string; s: number; via?: string; a?: 1; t?: 1; v?: 1; r?: 1; u?: 1 };
 export type Rule = "all" | "top" | "taught" | "profile" | "accept_all_known" | "skip";
 /** domain = the domain the addresses are at (a taught format may name another one than the website's) */
 export type PersonPlan = {

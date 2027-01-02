@@ -272,18 +272,29 @@ def refused_of(items):
 # Find email, rule taught (a company's format taught by hand): the taught address (t) is asked first, and only when
 # the mail server refuses it are the addresses next to it asked (v: its other codes / formats, web/lib/peopleEmail.ts),
 # in a second check. Most people have the taught address: one question each instead of 6-8.
-def next_step(cands, items):
-    """-> the guesses to ask in the second check ([] = none: the taught one was not refused, or all were asked)"""
-    top = next((c for c in cands if c.get("t")), None)
-    if not top or top["e"] not in refused_of(items):
-        return []
+# Third check (Settings > step3, any rule): when every address of the last check was refused, the guesses never asked
+# (the other combinations) are asked too, marked u.
+def next_step(cands, items, step3=False):
+    """-> (the guesses to ask next, their mark: 'v' second check / 'u' third check); ([], '') = done"""
     if any(st == "verified" or sm == "accepted" for st, sm, _ in items.values()):
-        return []                                # another asked address worked (a public profile's)
-    return [c for c in cands if c.get("v") and not c.get("a")]
+        return [], ""                            # an asked address worked
+    refused = refused_of(items)
+    top = next((c for c in cands if c.get("t")), None)
+    more = [c for c in cands if c.get("v") and not c.get("a")] if top and top["e"] in refused else []
+    if more:
+        return more, "v"
+    if step3 and items and set(items) <= refused:
+        more = [c for c in cands if not c.get("a") and not c.get("via") and not c.get("v")]
+        return (more, "u") if more else ([], "")
+    return [], ""
 
 
-def ask_next_step(db, fid, job_id, cands, items, more):
-    """the second check of a find: a new Email check list of `more`, the find waits for it. False = not now (50 lists
+STEP_TEXT = {"v": (" · next to the taught format", "the taught address was refused: asking the ones next to it"),
+             "u": (" · the other combinations", "every asked address was refused: asking the other combinations")}
+
+
+def ask_next_step(db, fid, job_id, cands, items, more, mark="v"):
+    """the next check of a find: a new Email check list of `more`, the find waits for it. False = not now (50 lists
     are waiting already: tried again on the next run)."""
     if db.execute("select count(*) from email_verify_jobs where status = 'queued'").fetchone()[0] >= 50:
         return False
@@ -296,22 +307,24 @@ def ask_next_step(db, fid, job_id, cands, items, more):
             c["r"] = 1                       # kept: the next check's answers do not hold this one
         if c["e"] in ask:
             c["a"] = 1
+            if mark == "u":
+                c["u"] = 1
         new.append(c)
+    suffix, detail = STEP_TEXT[mark]
     with db.transaction():
         label = db.execute("select label from email_verify_jobs where id = %s", (job_id,)).fetchone()
         job = db.execute(
             """insert into email_verify_jobs (kind, label, pairs_total, step)
                values ('emails', %s, %s, 'waiting for the email checker on the PC') returning id""",
-            (((label[0] if label else "Find") + " · next to the taught format")[:120], len(more))).fetchone()[0]
+            (((label[0] if label else "Find") + suffix)[:120], len(more))).fetchone()[0]
         for pos, c in enumerate(more, 1):
             db.execute("insert into email_verify_items (job_id, pos, email_raw, company, website) values (%s, %s, %s, '', '')",
                        (job, pos, c["e"][:320]))
         db.execute("""insert into email_finder_searches (job_id, domain, first_name, last_name, guess, guess_why, known, profiles)
                       select %s, domain, first_name, last_name, guess, guess_why, known, profiles
                         from email_finder_searches where job_id = %s""", (job, job_id))
-        db.execute("""update people_email_finds set job_id = %s, cands = %s, asked = asked + %s,
-                             detail = 'the taught address was refused: asking the ones next to it'
-                       where id = %s and status = 'checking'""", (job, json.dumps(new), len(more), fid))
+        db.execute("""update people_email_finds set job_id = %s, cands = %s, asked = asked + %s, detail = %s
+                       where id = %s and status = 'checking'""", (job, json.dumps(new), len(more), detail, fid))
     return True
 
 
@@ -380,13 +393,13 @@ def save_email(db, fid, person_id, email, score, result, note):
     return kept
 
 
-def learn_settings(db):
-    """Find email > Settings > Learning (engine/sql/people_find_8.sql): None = off (or the table is missing), else
-    True / False = mark a learned format verified"""
+def find_settings(db):
+    """Find email > Settings (engine/sql/people_find_8.sql, step3: people_find_9.sql) -> {learn, step3}. learn: None =
+    off, else True / False = mark a learned format verified. A missing table or column = off."""
     if not db.execute("select to_regclass('public.email_find_settings') is not null").fetchone()[0]:
-        return None
-    row = db.execute("select learn_format, learn_verified from email_find_settings where id = 1").fetchone()
-    return bool(row[1]) if row and row[0] else None
+        return {"learn": None, "step3": False}
+    row = (db.execute("select to_jsonb(s) from email_find_settings s where id = 1").fetchone() or [None])[0] or {}
+    return {"learn": bool(row.get("learn_verified")) if row.get("learn_format") else None, "step3": bool(row.get("step3"))}
 
 
 def learned_pattern(cands, email):
@@ -425,7 +438,8 @@ def finish_emails(db):
             or (f.status = 'done' and f.job_id is not null and f.done_at > now() - interval '60 days'
                 and exists (select 1 from email_finder_feedback fb where fb.job_id = f.job_id and fb.created_at > f.done_at))
          order by f.id limit 200""").fetchall()
-    learn = learn_settings(db) if rows else None
+    opts = find_settings(db) if rows else {"learn": None, "step3": False}
+    learn = opts["learn"]
     for fid, person_id, job_id, rule, cands, name, jstatus, fstatus, domain in rows:
         items, marks = {}, {}
         if job_id:
@@ -439,10 +453,11 @@ def finish_emails(db):
                     marks.pop(email.lower(), None)
                 else:
                     marks[email.lower()] = outcome
-        more = next_step(cands or [], items) if rule == "taught" and jstatus == "done" and fstatus == "checking" else []
+        more, mark = (next_step(cands or [], items, opts["step3"])
+                      if rule != "accept_all_known" and jstatus == "done" and fstatus == "checking" else ([], ""))
         if more:
-            if ask_next_step(db, fid, job_id, cands or [], items, more):
-                say(f"find email {fid}: {name}: the taught address was refused, asking {len(more)} next to it")
+            if ask_next_step(db, fid, job_id, cands or [], items, more, mark):
+                say(f"find email {fid}: {name}: {STEP_TEXT[mark][1]} ({len(more)})")
             continue
         email, score, result, note = best_email(cands or [], items, marks, asked=rule != "accept_all_known")
         save_email(db, fid, person_id, email, score, result, note)

@@ -10,7 +10,8 @@ import {
   peopleSelect,
 } from "@/lib/peopleEmailPick";
 import { findFormatEmails, findPeopleEmails, setFormatActive, teachFormat } from "../actions";
-import { readFindSettings, readPacing } from "@/lib/findSettings";
+import { combosOf, readFindSettings, readPacing } from "@/lib/findSettings";
+import ComboStats from "./ComboStats";
 import EmailStartBar from "./EmailStartBar";
 import { PickAll, PickRow } from "./StartBar";
 
@@ -314,6 +315,7 @@ export default async function FindEmailTab({ supabase, sp }: { supabase: Supabas
                        saved={formats.filter((t) => t.active !== false).map((t) => ({ pattern: t.pattern, domain: t.domain, verified: !!t.verified }))}
                        settings={settingsRes.s} paces={paceRes.rows}
                        missing={settingsMissing.length ? `Run engine/sql/${settingsMissing.join(" and ")} first.` : ""} />
+        <ComboStats supabase={supabase} combos={combosOf(settingsRes.s)} live={busy.size > 0} />
         <div className={card}>
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
             <h2 className="text-sm font-semibold text-slate-900"><b>{total.toLocaleString()}</b> <span className="font-normal text-slate-600">{noun}</span></h2>

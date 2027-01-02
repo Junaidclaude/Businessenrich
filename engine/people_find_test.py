@@ -154,12 +154,24 @@ _c = [{"e": "sapo@porter.example", "p": "f2l2", "s": 50, "t": 1, "a": 1},
       {"e": "sapr@porter.example", "p": "f2l2", "s": 0, "v": 1},
       {"e": "saps@porter.example", "p": "f2l2", "s": 0, "v": 1}]
 _no = ("invalid", "rejected", ["mailbox_not_found"])
-check("email: taught refused -> the ones next to it", [c["e"] for c in P.next_step(_c, {"sapo@porter.example": _no})],
-      ["sapr@porter.example", "saps@porter.example"])
+_n = P.next_step(_c, {"sapo@porter.example": _no})
+check("email: taught refused -> the ones next to it", ([c["e"] for c in _n[0]], _n[1]),
+      (["sapr@porter.example", "saps@porter.example"], "v"))
 check("email: taught accepted -> no second check",
-      P.next_step(_c, {"sapo@porter.example": ("verified", "accepted", [])}), [])
+      P.next_step(_c, {"sapo@porter.example": ("verified", "accepted", [])}, True), ([], ""))
 check("email: taught not answered -> no second check",
-      P.next_step(_c, {"sapo@porter.example": ("unknown", "not_probed", [])}), [])
+      P.next_step(_c, {"sapo@porter.example": ("unknown", "not_probed", [])}, True), ([], ""))
+# the third check: the other combinations, only when every asked address was refused and step3 is on
+_c3 = [dict(_c[0], r=1)] + [dict(c, a=1) for c in _c[1:]] + [{"e": "sam.porter@porter.example", "p": "first.last", "s": 0},
+                                                            {"e": "sam@porter.example", "p": "first", "s": 0}]
+_i3 = {"sapr@porter.example": _no, "saps@porter.example": _no}
+check("email: second check refused, step3 off -> done", P.next_step(_c3, _i3), ([], ""))
+_n = P.next_step(_c3, _i3, True)
+check("email: second check refused, step3 on -> the other combinations", ([c["e"] for c in _n[0]], _n[1]),
+      (["sam.porter@porter.example", "sam@porter.example"], "u"))
+check("email: one not answered -> no third check",
+      P.next_step(_c3, {"sapr@porter.example": _no, "saps@porter.example": ("unknown", "not_probed", [])}, True), ([], ""))
+check("email: all asked already -> no third check", P.next_step([dict(c, a=1) for c in _c3], _i3, True), ([], ""))
 _c2 = [dict(_c[0], r=1)] + [dict(c, a=1) for c in _c[1:]]
 check("email: second check finds one", P.best_email(_c2, {"saps@porter.example": ("verified", "accepted", []),
                                                          "sapr@porter.example": _no}, {})[:3],
