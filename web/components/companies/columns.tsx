@@ -1,4 +1,5 @@
 import { safeUrl } from "@/lib/companies";
+import { patternExample } from "@/lib/emailFinder";
 import { SocialIcons, SourceBadge } from "@/components/companies/Bits";
 import { MAILBOX_UNTESTED, MATCH_TEXT, OLD_STATUSES, PROVISIONAL, STATUS_ICON, STATUS_STYLE, STATUS_TEXT } from "@/lib/emailCheck";
 
@@ -52,6 +53,14 @@ export const COLUMNS: Col[] = [
         {emails.length > 1 && <span className="shrink-0 rounded bg-slate-100 px-1 text-xs font-semibold text-slate-500">+{emails.length - 1}</span>}
       </div> : dash;
     } },
+  { key: "format", label: "Email format", width: 150, def: false, group: "Contact", // email_formats by domain (no DB column: page.tsx attaches _format)
+    cell: (r) => r._format ? (
+      <div className="min-w-0" title={`${r._format.pattern} — ${patternExample(r._format.pattern)}`}>
+        <span className="font-mono text-slate-700">{r._format.pattern}</span>
+        {r._format.verified
+          ? <span className="ml-1 rounded bg-emerald-50 px-1 text-[10px] font-semibold text-emerald-700">verified</span>
+          : <span className="ml-1 rounded bg-slate-100 px-1 text-[10px] font-semibold text-slate-500">learned</span>}
+      </div>) : dash },
   { key: "people", label: "People", width: 80, def: true, group: "Contact", cell: (r) => {
       const n = r.people?.[0]?.count ?? 0;
       return n ? <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-bold text-indigo-700">{n}</span> : dash;

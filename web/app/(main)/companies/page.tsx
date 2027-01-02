@@ -60,6 +60,12 @@ export default async function Companies({ searchParams }: {
   const myLists = (myListsRes.data ?? []) as { id: number; name: string; items: number }[];
   const current = f.list ? myLists.find((l) => String(l.id) === f.list) ?? { id: Number(f.list), name: `list #${f.list}`, items: 0 } : null;
   const rows = (listRes.data ?? []) as unknown as Row[];
+  // Email format per company: email_formats is keyed by domain (no FK), so look it up when that column is on
+  if (cols.some((c) => c.key === "format") && rows.length) {
+    const fmtRes = await supabase.from("email_formats").select("domain, pattern, verified").eq("active", true).limit(5000);
+    const byDomain = new Map((fmtRes.data ?? []).map((x) => [x.domain as string, { pattern: x.pattern as string, verified: !!x.verified }]));
+    for (const r of rows) (r as unknown as { _format?: unknown; domain: string | null })._format = byDomain.get(r.domain ?? "");
+  }
   const total: number = listRes.count ?? 0;
   const pages = Math.max(1, Math.ceil(total / f.size));
   const keywords = (kwRes.data ?? []) as { keyword_id: number; keyword: string; google_rows: number; overture_rows: number }[];

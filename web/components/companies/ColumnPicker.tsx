@@ -49,7 +49,7 @@ export default function ColumnPicker({ all, chosen, defaults, storageKey = "comp
         Columns <span className="rounded bg-slate-100 px-1.5 text-xs">{chosen.length + 1}</span>
       </button>
       {open && (
-        <div className="absolute right-0 z-30 mt-2 w-[34rem] rounded-xl border border-slate-200 bg-white p-4 shadow-xl">
+        <div className="absolute right-0 z-50 mt-2 w-[34rem] rounded-xl border border-slate-200 bg-white p-4 shadow-xl">
           <div className="grid grid-cols-3 gap-4">
             {groups.map((g) => (
               <div key={g}>
