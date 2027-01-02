@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import PatternBuilder from "@/components/admin/PatternBuilder";
-import { MAX_PATTERNS, PATTERN_KEYS, type SavedFormat, cleanPattern, describePattern, makeLocal, nameParts, patternOf } from "@/lib/emailFinder";
+import { EXAMPLE_EXTRA, MAX_PATTERNS, PATTERN_KEYS, type SavedFormat, cleanPattern, describePattern, makeLocal, nameParts, patternOf } from "@/lib/emailFinder";
 
 // Find email form: which combinations (patterns) the search asks about. The 13 usual ones can be ticked off, your own
 // can be added: typed (f2_le2, or an address written for the example name), or with the helper (PatternBuilder: choose
@@ -64,7 +64,7 @@ export default function FindCombos({ saved = [], initial }: { saved?: SavedForma
   const typed = nameParts(name[0]).join("");
   const f = typed || "jane";
   const l = nameParts(name[1]).join("") || (typed ? "" : "smith");
-  const example = (k: string) => makeLocal(k, f, l) || "needs a last name";
+  const example = (k: string) => makeLocal(k, f, l, EXAMPLE_EXTRA) || "needs a last name";
 
   const selected = [...PATTERN_KEYS.filter((k) => !off.includes(k)), ...custom];
   const full = selected.length >= MAX_PATTERNS;
@@ -120,7 +120,7 @@ export default function FindCombos({ saved = [], initial }: { saved?: SavedForma
           {raw && (
             <p className="text-[11px]">
               {typedKey ? <><span className="font-mono text-slate-800">{example(typedKey)}@</span> <span className="text-slate-500">{describePattern(typedKey)}</span></>
-                        : <span className="text-rose-600">Not a format. Parts: first, last, f2 (first 2 letters), fe2 (last 2 letters), l3, le3 … and . _ -</span>}
+                        : <span className="text-rose-600">{"Not a format. Parts: first, middle, last, f2 (first 2 letters), fe2 (last 2 letters), f[2-3] (letters 2 to 3), m, l3, {yy} {yyyy} {mm} {dd} (birth date), {au} (text) … and . _ -"}</span>}
             </p>
           )}
           <button type="button" onClick={() => setHelper(!helper)} className="text-[11px] text-indigo-700 hover:underline">

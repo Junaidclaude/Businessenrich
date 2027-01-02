@@ -16,7 +16,7 @@
 // engine/people_find.py saves the answer on the person when the check is done (engine/sql/people_find_2.sql).
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
-  candidates, codeVariants, makeLocal, otherNames, domainOf, domainGuess, nearPatterns, domainWeights, guessScores, orderPatterns, patternExample, type Known,
+  candidates, codeVariants, makeLocal, middleOf, otherNames, domainOf, domainGuess, nearPatterns, domainWeights, guessScores, orderPatterns, patternExample, type Known,
 } from "./emailFinder";
 import { domainKnown, globalWeights, publicProfiles, taughtFormat, type Format, type ProfileChecks } from "./emailFinderData";
 
@@ -102,7 +102,8 @@ export async function planPerson(sb: SupabaseClient, memo: DomainMemo, first: st
   const near = fmt ? nearPatterns(fmt.pattern) : [];
   const keys = fmt ? [...new Set([fmt.pattern, ...near, ...chosen])] : chosen;
   const empty = { cands: [], ask: [], guess: "", why: "", known: [], profiles: null, domain };
-  const guesses = candidates(first, last, domain, keys);
+  const x = { m: middleOf(full, first, last) };              // formats with the middle name (first.m.last)
+  const guesses = candidates(first, last, domain, keys, x);
   if (!guesses.length) {
     return { ...empty, rule: "skip", detail: last ? "no address can be made from this name" : "the chosen combinations all need a last name" };
   }
@@ -118,7 +119,7 @@ export async function planPerson(sb: SupabaseClient, memo: DomainMemo, first: st
     .map((c) => ({ e: c.email, src: "public", p: c.pattern, via: pub.get(c.email) }));
   const known = [...fresh, ...dom.known.filter((k) => !pub.has(k.e))];
   const order = orderPatterns(domainWeights(known), global, keys);
-  const list = candidates(first, last, domain, order);
+  const list = candidates(first, last, domain, order, x);
   const patterns = list.map((c) => c.pattern);
   const chance = guessScores(patterns, known, global);
   // the domain's own pattern among these (the one guessScores gives its fixed chance to)

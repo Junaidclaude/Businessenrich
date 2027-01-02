@@ -407,7 +407,7 @@ def learned_pattern(cands, email):
     company format (its letters are not that pattern)"""
     c = next((c for c in cands if c.get("e") == email), None)
     pat = (c or {}).get("p") or ""
-    return pat if c and not c.get("v") and re.fullmatch(r"[a-z0-9._-]{1,20}", pat) else ""
+    return pat if c and not c.get("v") and re.fullmatch(r"[a-z0-9._{}\[\]-]{1,40}", pat) else ""   # email_formats check
 
 
 def learn_format(db, domain, cands, email, verified):

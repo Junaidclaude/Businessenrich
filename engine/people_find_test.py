@@ -187,5 +187,7 @@ check("learn: a guess's pattern", P.learned_pattern([{"e": "sam.porter@porter.ex
       "first.last")
 check("learn: never a variant", P.learned_pattern(_c, "saps@porter.example"), "")
 check("learn: not in the list", P.learned_pattern(_c, "x@porter.example"), "")
+check("learn: a middle-name / birth format", P.learned_pattern([{"e": "sam.l.porter85@porter.example", "p": "first.m.last{yy}"}],
+                                                             "sam.l.porter85@porter.example"), "first.m.last{yy}")
 
 print("ALL TESTS PASSED" if not bad else f"{bad} FAILED")
