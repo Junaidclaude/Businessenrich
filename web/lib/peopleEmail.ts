@@ -18,7 +18,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   candidates, codeVariants, makeLocal, middleOf, otherNames, domainOf, domainGuess, nearPatterns, domainWeights, guessScores, orderPatterns, patternExample, type Known,
 } from "./emailFinder";
-import { domainKnown, globalWeights, publicProfiles, taughtFormat, type Format, type ProfileChecks } from "./emailFinderData";
+import { domainFormats, domainKnown, globalWeights, publicProfiles, type Format, type ProfileChecks } from "./emailFinderData";
 
 /** one guessed address: e = address, p = pattern, s = chance (0..100) that it is theirs when the mail server cannot
  *  tell, via = a public profile uses it, a = 1 when it is asked at the mail server, t = 1 the domain's own pattern
@@ -36,6 +36,7 @@ export type PersonPlan = {
 const CODE_GUESS = 50;
 /** the same for a taught format not marked verified */
 const TAUGHT_GUESS = 70;
+const SECOND_FORMAT = 50;   // an extra format saved for the domain, not the main one
 /** how many addresses "top" asks */
 export const TOP_ASK = 3;
 /** a domain's accept-all answer is trusted this long */
@@ -73,10 +74,10 @@ async function domainFacts(sb: SupabaseClient, domain: string): Promise<Facts> {
 export class DomainMemo {
   private known = new Map<string, ReturnType<typeof domainKnown>>();
   private facts = new Map<string, Promise<Facts>>();
-  private formats = new Map<string, Promise<Format | null>>();
+  private formats = new Map<string, Promise<Format[]>>();
   constructor(private sb: SupabaseClient) {}
-  formatOf(d: string) {
-    if (!this.formats.has(d)) this.formats.set(d, taughtFormat(this.sb, d));
+  formatsOf(d: string) {
+    if (!this.formats.has(d)) this.formats.set(d, domainFormats(this.sb, d));
     return this.formats.get(d)!;
   }
   knownOf(d: string) {
@@ -97,10 +98,11 @@ export type StepTwo = { full?: string; step2?: boolean; step2Max?: number; middl
 export async function planPerson(sb: SupabaseClient, memo: DomainMemo, first: string, last: string, site: string,
                                  chosen: string[], neededOnly: boolean, opt: StepTwo = {}): Promise<PersonPlan> {
   const { full = "", step2 = true, step2Max = 9, middle = true } = opt;
-  const fmt = await memo.formatOf(site);
+  const fmts = await memo.formatsOf(site);
+  const fmt = fmts[0] ?? null;                                 // the main format (verified first); others are also asked
   const domain = fmt?.mail_domain || site;
   const near = fmt ? nearPatterns(fmt.pattern) : [];
-  const keys = fmt ? [...new Set([fmt.pattern, ...near, ...chosen])] : chosen;
+  const keys = fmts.length ? [...new Set([...fmts.map((f) => f.pattern), ...near, ...chosen])] : chosen;
   const empty = { cands: [], ask: [], guess: "", why: "", known: [], profiles: null, domain };
   const x = { m: middleOf(full, first, last) };              // formats with the middle name (first.m.last)
   const guesses = candidates(first, last, domain, keys, x);
@@ -130,6 +132,11 @@ export async function planPerson(sb: SupabaseClient, memo: DomainMemo, first: st
     if (via) return { e: c.email, p: c.pattern, s: 90, via };
     return c.pattern === top ? { e: c.email, p: c.pattern, s: chance[i] ?? 0, t: 1 } : { e: c.email, p: c.pattern, s: chance[i] ?? 0 };
   });
+  // the address each saved format makes for this person (the main one is t; the others are asked too). Matched on the
+  // pattern, so the case and accents match candidates() (which lower-cases the name; makeLocal keeps its own case).
+  const fmtPatterns = new Set(fmts.map((f) => f.pattern));
+  const taughtAddrs = new Set(cands.filter((c) => fmtPatterns.has(c.p)).map((c) => c.e));
+  for (const c of cands) if (taughtAddrs.has(c.e) && !c.t && !c.via && c.s < SECOND_FORMAT) c.s = SECOND_FORMAT;
   if (fmt && top === fmt.pattern) {
     const have = new Set(cands.map((c) => c.e));
     // the taught format with the middle parts of the name first (Sam Jo Lee Porter: lee, jo), then the
@@ -155,7 +162,7 @@ export async function planPerson(sb: SupabaseClient, memo: DomainMemo, first: st
   if (neededOnly) {
     if (facts.acceptAll) { rule = "accept_all_known"; ask = []; }
     // the taught address first; the ones next to it (v) only if it is refused: engine/people_find.py next_step
-    else if (fmt && top === fmt.pattern) { rule = "taught"; ask = cands.filter((c) => c.t || c.via).map((c) => c.e); }
+    else if (fmt && top === fmt.pattern) { rule = "taught"; ask = cands.filter((c) => c.t || c.via || taughtAddrs.has(c.e)).map((c) => c.e); }
     else if (fresh.length) { rule = "profile"; ask = cands.filter((c) => c.via).map((c) => c.e); }
     else if (guess) { rule = "top"; ask = ask.slice(0, TOP_ASK); }
   }

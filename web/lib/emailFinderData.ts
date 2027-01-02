@@ -108,7 +108,7 @@ export async function publicProfiles(emails: string[]): Promise<{ hits: Map<stri
 }
 
 /** verified = an address in it is known to work (marked by hand) */
-export type Format = { pattern: string; mail_domain: string; verified: boolean };
+export type Format = { id?: number; pattern: string; mail_domain: string; verified: boolean };
 
 /** the formats saved in Company email formats (turned-off ones left out), for Known rules (PatternBuilder) */
 export async function savedFormats(sb: SupabaseClient): Promise<SavedFormat[]> {
@@ -121,14 +121,27 @@ export async function savedFormats(sb: SupabaseClient): Promise<SavedFormat[]> {
 
 /** the company's address format taught by hand (engine/sql/people_find_4.sql email_formats); null = none taught, or
  *  the table is not there yet. domain = the website's domain or the addresses' domain. */
-export async function taughtFormat(sb: SupabaseClient, domain: string): Promise<Format | null> {
-  if (!/^[a-z0-9.-]+$/.test(domain)) return null;
+/** every active format saved for the domain (a company may use more than one: people_find_11.sql), verified first,
+ *  then the most recently changed */
+export async function domainFormats(sb: SupabaseClient, domain: string): Promise<Format[]> {
+  if (!/^[a-z0-9.-]+$/.test(domain)) return [];
   // "*": before engine/sql/people_find_6.sql there is no verified / active column
-  const { data, error } = await sb.from("email_formats").select("*")
-    .or(`domain.eq.${domain},mail_domain.eq.${domain}`).limit(3);
-  const f = ((data ?? []) as unknown as (Format & { active?: boolean })[]).find((r) => r.active !== false);
-  if (error || !f) return null;
-  return cleanPattern(f.pattern) ? { pattern: cleanPattern(f.pattern), mail_domain: f.mail_domain ?? "", verified: !!f.verified } : null;
+  const { data } = await sb.from("email_formats").select("*")
+    .or(`domain.eq.${domain},mail_domain.eq.${domain}`).limit(20);
+  const out: Format[] = [];
+  const seen = new Set<string>();
+  for (const r of (data ?? []) as unknown as (Format & { active?: boolean; pattern: string })[]) {
+    const p = cleanPattern(r.pattern);
+    if (r.active === false || !p || seen.has(p)) continue;
+    seen.add(p);
+    out.push({ id: r.id, pattern: p, mail_domain: r.mail_domain ?? "", verified: !!r.verified });
+  }
+  return out.sort((a, b) => Number(b.verified) - Number(a.verified));
+}
+
+/** the company's main format (the first of domainFormats): verified if there is one */
+export async function taughtFormat(sb: SupabaseClient, domain: string): Promise<Format | null> {
+  return (await domainFormats(sb, domain))[0] ?? null;
 }
 
 /** the addresses known at the domain and what they show (taught format > feedback > public profiles > confirmed

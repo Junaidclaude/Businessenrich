@@ -28,7 +28,7 @@ type Find = {
   people: { name: string; title: string; seniority: string; business_id: number; businesses: { name: string } | null } | null;
 };
 type VJob = { id: number; status: string; step: string | null; pairs_done: number; pairs_total: number };
-type Format = { domain: string; pattern: string; mail_domain: string; verified?: boolean; active?: boolean };
+type Format = { id?: number; domain: string; pattern: string; mail_domain: string; verified?: boolean; active?: boolean };
 
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v ?? "").trim();
 const card = "rounded-xl border border-slate-200 bg-white shadow-sm";
@@ -137,6 +137,8 @@ const level = (s: string) => (s && s !== "unknown" ? s.replace("_", "-") : "");
 /** Company email formats: teach a company's format (from an address you know there, or written), mark it verified,
  *  and find the emails of its people without one (lib/peopleEmail.ts: the format and the ones next to it are asked). */
 function Formats({ formats, counts, failed, query }: { formats: Format[]; counts: Map<string, number>; failed: boolean; query: string }) {
+  const byDomain = new Map<string, Format[]>();
+  for (const t of formats) byDomain.set(t.domain, [...(byDomain.get(t.domain) ?? []), t]);
   return (
     <section className={card}>
       <form action={teachFormat} className="grid items-start gap-2 border-b border-slate-100 p-4 md:grid-cols-[1fr_1.6fr_1fr_1fr_auto_auto]">
@@ -155,39 +157,52 @@ function Formats({ formats, counts, failed, query }: { formats: Format[]; counts
         <table className="w-full text-sm">
           <thead>
             <tr className="text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              <th className="px-4 py-2">Company</th><th className="px-2 py-2">Format</th><th className="px-2 py-2">Verified</th>
-              <th className="px-2 py-2">Without email</th><th className="px-2 py-2" /><th className="px-4 py-2" />
+              <th className="px-4 py-2">Company</th><th className="px-2 py-2">Formats</th>
+              <th className="px-2 py-2">Without email</th><th className="px-4 py-2" />
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {formats.map((t) => {
-              const on = t.active !== false;
-              const n = counts.get(t.domain) ?? 0;
+            {[...byDomain.entries()].map(([domain, list]) => {
+              const n = counts.get(domain) ?? 0;
+              const anyOn = list.some((t) => t.active !== false);
               return (
-                <tr key={t.domain} className={on ? "" : "text-slate-400"}>
-                  <td className="px-4 py-2">{t.domain}</td>
-                  <td className="px-2 py-2"><span className="font-mono">{t.pattern}</span> <span className="text-xs text-slate-500">{makeLocal(t.pattern, "jane", "smith")}@{t.mail_domain || t.domain}</span></td>
-                  <td className="px-2 py-2">{t.verified ? <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-xs font-semibold text-emerald-800">verified</span> : <span className="text-xs text-slate-400">not verified</span>}</td>
-                  <td className="px-2 py-2 tabular-nums">{n.toLocaleString()}</td>
+                <tr key={domain}>
+                  <td className="px-4 py-2 align-top">{domain}</td>
                   <td className="px-2 py-2">
-                    {on && n > 0 && (
+                    <div className="space-y-1">
+                      {list.map((t) => {
+                        const on = t.active !== false;
+                        return (
+                          <div key={t.id ?? t.pattern} className={`flex flex-wrap items-center gap-2 ${on ? "" : "text-slate-400"}`}>
+                            <span className="font-mono">{t.pattern}</span>
+                            <span className="text-xs text-slate-500">{makeLocal(t.pattern, "jane", "smith")}@{t.mail_domain || t.domain}</span>
+                            {t.verified
+                              ? <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">verified</span>
+                              : <span className="rounded bg-slate-100 px-1 text-[10px] font-semibold text-slate-500">learned</span>}
+                            <form action={setFormatActive} className="inline">
+                              <input type="hidden" name="query" value={query} />
+                              <input type="hidden" name="id" value={t.id ?? ""} />
+                              <input type="hidden" name="domain" value={t.domain} />
+                              <input type="hidden" name="active" value={on ? "0" : "1"} />
+                              <button className="text-[11px] text-slate-500 hover:text-slate-800">{on ? "turn off" : "turn on"}</button>
+                            </form>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </td>
+                  <td className="px-2 py-2 align-top tabular-nums">{n.toLocaleString()}</td>
+                  <td className="px-4 py-2 align-top">
+                    {anyOn && n > 0 && (
                       <form action={findFormatEmails} className="flex items-center gap-2">
                         <input type="hidden" name="query" value={query} />
-                        <input type="hidden" name="domain" value={t.domain} />
+                        <input type="hidden" name="domain" value={domain} />
                         <select name="max" defaultValue="5" className="rounded-md border border-slate-200 bg-white px-1.5 py-1 text-xs">
                           {EMAIL_MAX_CHOICES.map((m) => <option key={m} value={m}>{m} people</option>)}
                         </select>
                         <button className="rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700">Find emails</button>
                       </form>
                     )}
-                  </td>
-                  <td className="px-4 py-2 text-right">
-                    <form action={setFormatActive}>
-                      <input type="hidden" name="query" value={query} />
-                      <input type="hidden" name="domain" value={t.domain} />
-                      <input type="hidden" name="active" value={on ? "0" : "1"} />
-                      <button className="text-xs text-slate-500 hover:text-slate-800">{on ? "Turn off" : "Turn on"}</button>
-                    </form>
                   </td>
                 </tr>
               );
@@ -226,10 +241,10 @@ export default async function FindEmailTab({ supabase, sp }: { supabase: Supabas
   const formats = (formatsRes.data ?? []) as Format[];
   const settingsMissing = [settingsRes.missing && "people_find_8.sql", paceRes.missing && "people_find_7.sql"].filter(Boolean);
   // people of each company without an address (or with only an unanswered guess)
-  const without = new Map(await Promise.all(formats.map(async (t): Promise<[string, number]> => {
-    const { sel } = await formatPeople(supabase, t.domain).catch(() => ({ sel: null }));
+  const without = new Map(await Promise.all([...new Set(formats.map((t) => t.domain))].map(async (d): Promise<[string, number]> => {
+    const { sel } = await formatPeople(supabase, d).catch(() => ({ sel: null }));
     const r = sel ? await sel.limit(2000) : null;
-    return [t.domain, r?.data?.length ?? 0];
+    return [d, r?.data?.length ?? 0];
   })));
   if (batchesRes.error && /does not exist|schema cache|could not find/i.test(batchesRes.error.message)) {
     return (

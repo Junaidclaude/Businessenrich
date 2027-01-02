@@ -53,13 +53,15 @@ export const COLUMNS: Col[] = [
         {emails.length > 1 && <span className="shrink-0 rounded bg-slate-100 px-1 text-xs font-semibold text-slate-500">+{emails.length - 1}</span>}
       </div> : dash;
     } },
-  { key: "format", label: "Email format", width: 150, def: false, group: "Contact", // email_formats by domain (no DB column: page.tsx attaches _format)
-    cell: (r) => r._format ? (
-      <div className="min-w-0" title={`${r._format.pattern} — ${patternExample(r._format.pattern)}`}>
-        <span className="font-mono text-slate-700">{r._format.pattern}</span>
-        {r._format.verified
-          ? <span className="ml-1 rounded bg-emerald-50 px-1 text-[10px] font-semibold text-emerald-700">verified</span>
-          : <span className="ml-1 rounded bg-slate-100 px-1 text-[10px] font-semibold text-slate-500">learned</span>}
+  { key: "format", label: "Email format", width: 170, def: false, group: "Contact", // email_formats by domain (no DB column: page.tsx attaches _formats)
+    cell: (r) => r._formats?.length ? (
+      <div className="flex flex-wrap gap-1">
+        {r._formats.map((fmt: { pattern: string; verified: boolean }) => (
+          <span key={fmt.pattern} className="rounded bg-slate-50 px-1 text-[11px] ring-1 ring-inset ring-slate-200" title={`${fmt.pattern} — ${patternExample(fmt.pattern)}`}>
+            <span className="font-mono text-slate-700">{fmt.pattern}</span>
+            <span className={`ml-1 text-[10px] font-semibold ${fmt.verified ? "text-emerald-700" : "text-slate-500"}`}>{fmt.verified ? "✓" : "~"}</span>
+          </span>
+        ))}
       </div>) : dash },
   { key: "people", label: "People", width: 80, def: true, group: "Contact", cell: (r) => {
       const n = r.people?.[0]?.count ?? 0;

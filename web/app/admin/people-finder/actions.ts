@@ -271,7 +271,7 @@ export async function teachFormat(fd: FormData): Promise<void> {
     const supabase = await adminClient();
     const { error } = await supabase.from("email_formats").upsert(
       { domain: site, pattern, mail_domain: mailDomain, verified, active: true, updated_at: new Date().toISOString() },
-      { onConflict: "domain" });
+      { onConflict: "domain,pattern" });
     if (error) {
       if (/'(verified|active)' column/.test(error.message)) throw new Error("Run engine/sql/people_find_6.sql first (verified / turned off).");
       if (/does not exist|schema cache|could not find/i.test(error.message)) throw new Error("The table for formats is not there yet: run engine/sql/people_find_4.sql.");
@@ -293,16 +293,18 @@ function backOf(fd: FormData): string {
 /** Company email formats > Turn off / Turn on (a wrong format is turned off, not deleted). */
 export async function setFormatActive(fd: FormData): Promise<void> {
   const back = backOf(fd);
+  const id = Number(fd.get("id"));
   const domain = domainOf(String(fd.get("domain") ?? ""));
   const active = fd.get("active") === "1";
   try {
     const supabase = await adminClient();
-    const { error } = await supabase.from("email_formats").update({ active, updated_at: new Date().toISOString() }).eq("domain", domain);
+    const q = supabase.from("email_formats").update({ active, updated_at: new Date().toISOString() });
+    const { error } = await (id ? q.eq("id", id) : q.eq("domain", domain));
     if (error) throw new Error(/active/.test(error.message) ? "Run engine/sql/people_find_6.sql first." : error.message);
   } catch (e) {
     goPick(back, "err", `Could not change the format: ${errText(e)}`);
   }
-  goPick(back, "msg", `${domain}: format turned ${active ? "on" : "off"}.`);
+  goPick(back, "msg", `Format turned ${active ? "on" : "off"}.`);
 }
 
 /** Find email > Settings (the popup): everything a search does, saved before a run. One form: email_find_settings
@@ -366,10 +368,12 @@ export async function findFormatEmails(fd: FormData): Promise<void> {
   const got: Got = { started: 0, skipped: 0, failed: 0 };
   try {
     const supabase = await adminClient();
-    const fmt = await supabase.from("email_formats").select("*").eq("domain", domain).maybeSingle();
-    const row = fmt.data as { pattern: string; active?: boolean } | null;
-    if (!row) goPick(back, "err", `No format is saved for ${domain}.`);
-    if (row.active === false) goPick(back, "err", `The format of ${domain} is turned off.`);
+    const fmt = await supabase.from("email_formats").select("*").or(`domain.eq.${domain},mail_domain.eq.${domain}`).limit(20);
+    const all_fmts = (fmt.data ?? []) as { pattern: string; active?: boolean; verified?: boolean }[];
+    if (!all_fmts.length) goPick(back, "err", `No format is saved for ${domain}.`);
+    const actives = all_fmts.filter((r) => r.active !== false).sort((a, b) => Number(!!b.verified) - Number(!!a.verified));
+    if (!actives.length) goPick(back, "err", `Every format of ${domain} is turned off.`);
+    const row = actives[0];   // the main format (verified first); planPerson also asks the others
     const { sel } = await formatPeople(supabase, domain);
     if (!sel) goPick(back, "err", `No company in our data has the website ${domain}.`);
     const [found, busy, done] = await Promise.all([

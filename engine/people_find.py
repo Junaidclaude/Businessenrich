@@ -419,7 +419,7 @@ def learn_format(db, domain, cands, email, verified):
     if db.execute("select 1 from email_formats where domain = %s or mail_domain = %s", (domain, domain)).fetchone():
         return ""
     db.execute("""insert into email_formats (domain, pattern, mail_domain, verified, created_by)
-                  values (%s, %s, '', %s, null) on conflict (domain) do nothing""", (domain, pat, verified))
+                  values (%s, %s, '', %s, null) on conflict (domain, pattern) do nothing""", (domain, pat, verified))
     return pat
 
 
