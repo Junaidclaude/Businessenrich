@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import Link from "next/link";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import AutoRefresh from "@/components/admin/AutoRefresh";
@@ -12,6 +13,7 @@ import {
 import { findFormatEmails, findPeopleEmails, setFormatActive, teachFormat } from "../actions";
 import { combosOf, readFindSettings, readPacing } from "@/lib/findSettings";
 import ComboStats from "./ComboStats";
+import Evidence, { Score, type Smtp } from "./Evidence";
 import EmailStartBar from "./EmailStartBar";
 import { PickAll, PickRow } from "./StartBar";
 
@@ -25,6 +27,7 @@ type Batch = { id: number; label: string; needed_only: boolean; total: number; c
 type Find = {
   id: number; pos: number; person_id: number; job_id: number | null; domain: string; rule: string; asked: number;
   total: number; cands: Cand[]; status: string; result: string; best_email: string; best_score: number; detail: string;
+  done_at: string | null;
   people: { name: string; title: string; seniority: string; business_id: number; businesses: { name: string } | null } | null;
 };
 type VJob = { id: number; status: string; step: string | null; pairs_done: number; pairs_total: number };
@@ -41,11 +44,6 @@ const when = (s: string | null) =>
   s ? new Date(s).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
 const FOUND = ["worked", "verified", "profile"];
 const GUESS = ["accept_all", "no_answer"];
-
-function Score({ v }: { v: number }) {
-  const tone = v >= 70 ? "bg-emerald-100 text-emerald-800" : v >= 35 ? "bg-amber-100 text-amber-800" : v > 0 ? "bg-slate-100 text-slate-600" : "bg-rose-50 text-rose-700";
-  return <span className={`inline-block min-w-[2.25rem] rounded-md px-1.5 py-0.5 text-center text-xs font-semibold tabular-nums ${tone}`}>{v}</span>;
-}
 
 function Answer({ f, job }: { f: Find; job?: VJob }) {
   const pill = (text: string, tone: string) => <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${tone}`}>{text}</span>;
@@ -69,7 +67,7 @@ function counts(finds: Pick<Find, "status" | "result">[]) {
   };
 }
 
-function BatchDetail({ batch, finds, jobs }: { batch: Batch; finds: Find[]; jobs: Map<number, VJob> }) {
+function BatchDetail({ batch, finds, jobs, items }: { batch: Batch; finds: Find[]; jobs: Map<number, VJob>; items: Map<number, Map<string, Smtp>> }) {
   const c = counts(finds);
   return (
     <div className={`${card} space-y-3 p-4`}>
@@ -90,8 +88,10 @@ function BatchDetail({ batch, finds, jobs }: { batch: Batch; finds: Find[]; jobs
           <tbody>
             {finds.map((f) => {
               const p = f.people;
+              const its = f.job_id ? items.get(f.job_id) : undefined;
               return (
-                <tr key={f.id}>
+                <Fragment key={f.id}>
+                <tr>
                   <td className={`${td} tabular-nums text-slate-400`}>{f.pos}</td>
                   <td className={td}>
                     <div className="text-slate-800">{p?.name ?? f.person_id}</div>
@@ -113,6 +113,20 @@ function BatchDetail({ batch, finds, jobs }: { batch: Batch; finds: Find[]; jobs
                     {f.job_id && <Link href={`/admin/emails?tab=find&job=${f.job_id}`} className="text-[11px] text-indigo-700 hover:underline">every address →</Link>}
                   </td>
                 </tr>
+                {f.cands?.length > 0 && (
+                  <tr>
+                    <td />
+                    <td colSpan={4} className="pb-3 pr-2">
+                      <details className="group">
+                        <summary className="cursor-pointer select-none text-[11px] font-medium text-indigo-700 hover:underline">
+                          Why these scores — every address ({f.cands.length}){f.done_at ? ` · searched ${when(f.done_at)}` : ""}
+                        </summary>
+                        <div className="mt-2"><Evidence cands={f.cands} items={its ?? new Map<string, Smtp>()} best={f.best_email} /></div>
+                      </details>
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               );
             })}
           </tbody>
@@ -228,7 +242,7 @@ export default async function FindEmailTab({ supabase, sp }: { supabase: Supabas
     supabase.from("people_email_batches").select("*").order("id", { ascending: false }).limit(15),
     batchId ? supabase.from("people_email_batches").select("*").eq("id", batchId).maybeSingle() : Promise.resolve({ data: null, error: null }),
     batchId ? supabase.from("people_email_finds")
-      .select("id, pos, person_id, job_id, domain, rule, asked, total, cands, status, result, best_email, best_score, detail, people(name, title, seniority, business_id, businesses(name))")
+      .select("id, pos, person_id, job_id, domain, rule, asked, total, cands, status, result, best_email, best_score, detail, done_at, people(name, title, seniority, business_id, businesses(name))")
       .eq("batch_id", batchId).order("pos").limit(100) : Promise.resolve({ data: [], error: null }),
     supabase.from("category_groups").select("id, name").order("sort"),
     supabase.rpc("engine_location_groups"),
@@ -258,11 +272,23 @@ export default async function FindEmailTab({ supabase, sp }: { supabase: Supabas
   const batch = (batchRes.data ?? null) as Batch | null;
   const finds = (findsRes.data ?? []) as unknown as Find[];
   const jobIds = finds.filter((f) => f.status === "checking" && f.job_id).map((f) => f.job_id as number);
-  const [vjobs, allFinds] = await Promise.all([
+  const findJobIds = [...new Set(finds.filter((f) => f.job_id).map((f) => f.job_id as number))];
+  const [vjobs, allFinds, itemsRes] = await Promise.all([
     jobIds.length ? supabase.from("email_verify_jobs").select("id, status, step, pairs_done, pairs_total").in("id", jobIds) : Promise.resolve({ data: [] }),
     batches.length ? supabase.from("people_email_finds").select("batch_id, status, result").in("batch_id", batches.map((b) => b.id)).limit(2000) : Promise.resolve({ data: [] }),
+    // the mail server's answer per asked address (the evidence shown under each person); keyed by job -> email
+    findJobIds.length ? supabase.from("email_verify_items").select("job_id, email, email_raw, status, smtp_result, reasons")
+      .in("job_id", findJobIds).not("checked_at", "is", null).limit(4000) : Promise.resolve({ data: [] }),
   ]);
   const jobs = new Map(((vjobs.data ?? []) as VJob[]).map((j) => [j.id, j]));
+  const itemsByJob = new Map<number, Map<string, Smtp>>();
+  for (const it of (itemsRes.data ?? []) as { job_id: number; email: string | null; email_raw: string | null; status: string | null; smtp_result: string | null; reasons: string[] | null }[]) {
+    const e = (it.email || it.email_raw || "").toLowerCase();
+    if (!e) continue;
+    const m = itemsByJob.get(it.job_id) ?? new Map<string, Smtp>();
+    m.set(e, { status: it.status ?? "", smtp_result: it.smtp_result ?? "", reasons: it.reasons ?? [] });
+    itemsByJob.set(it.job_id, m);
+  }
   const byBatch = new Map<number, { status: string; result: string }[]>();
   for (const f of (allFinds.data ?? []) as { batch_id: number; status: string; result: string }[]) {
     byBatch.set(f.batch_id, [...(byBatch.get(f.batch_id) ?? []), f]);
@@ -325,7 +351,7 @@ export default async function FindEmailTab({ supabase, sp }: { supabase: Supabas
 
 
       <div className="min-w-0 space-y-4">
-        {batch && <BatchDetail batch={batch} finds={finds} jobs={jobs} />}
+        {batch && <BatchDetail batch={batch} finds={finds} jobs={jobs} items={itemsByJob} />}
         <EmailStartBar action={findPeopleEmails} query={emailPickQuery(f)} total={total} view={f.view}
                        saved={formats.filter((t) => t.active !== false).map((t) => ({ pattern: t.pattern, domain: t.domain, verified: !!t.verified }))}
                        settings={settingsRes.s} paces={paceRes.rows}
